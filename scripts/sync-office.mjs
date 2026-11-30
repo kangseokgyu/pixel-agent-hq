@@ -134,7 +134,7 @@ export function buildShellIndexHtml({
   const fragment = empty ? injectEmptySnapshot(officeHtml, emptySnapshot) : officeHtml;
   const srcdoc = [
     "<!doctype html>",
-    '<html lang="en" data-visualize-standalone>',
+    '<html lang="ko" data-visualize-standalone>',
     "<head>",
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',

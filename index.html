@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-visualize-standalone>
+<html lang="ko" data-visualize-standalone>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,7 +16,7 @@
 </head>
 <body>
 <iframe id="codex-visualization" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" title="Pixel Agent HQ" data-srcdoc="&lt;!doctype html&gt;
-&lt;html lang=&quot;en&quot; data-visualize-standalone&gt;
+&lt;html lang=&quot;ko&quot; data-visualize-standalone&gt;
 &lt;head&gt;
 &lt;meta charset=&quot;utf-8&quot;&gt;
 &lt;meta name=&quot;viewport&quot; content=&quot;width=device-width, initial-scale=1&quot;&gt;
@@ -2937,11 +2937,14 @@ items: subtaskItems,
 : null;
 return { checklist, subtasks };
 }
+function getTaskKey(task) {
+return task?.id || task?.url || task?.title || &quot;&quot;;
+}
 function describeTask(task, referenceDateIso) {
 const gauge = computeScheduleGauge(task, referenceDateIso);
 const progressDetail = computeTaskProgress(task);
 return {
-taskKey: task.id || task.url || task.title || &quot;&quot;,
+taskKey: getTaskKey(task),
 title: task.title,
 status: task.status,
 project: projectLabel(task),
@@ -3030,6 +3033,7 @@ return left.rank - right.rank || left.index - right.index;
 const gauge = computeScheduleGauge(task, todayIso);
 return {
 stepLabel: &quot;STEP &quot; + String(idx + 1).padStart(2, &quot;0&quot;),
+taskKey: getTaskKey(task),
 title: task.title,
 status: task.status || &quot;미정&quot;,
 dDayLabel: gauge.dDayLabel,
@@ -3384,6 +3388,7 @@ function createKanbanCard(model, task, showExactStatus, openProgressDrawers) {
 const details = model.describeTask(task);
 const card = document.createElement(&quot;article&quot;);
 card.className = &quot;kanban-card&quot;;
+card.dataset.taskKey = details.taskKey;
 card.dataset.taskTitle = details.title;
 const top = document.createElement(&quot;div&quot;);
 top.className = &quot;kanban-card-top&quot;;
@@ -3678,7 +3683,9 @@ button.append(foot);
 button.addEventListener(&quot;click&quot;, () =&gt; {
 const cards = Array.from(communalTasksNode.querySelectorAll(&quot;.kanban-card&quot;));
 cards.forEach((card) =&gt; card.classList.remove(&quot;is-billboard-highlight&quot;));
-const match = cards.find((card) =&gt; card.dataset.taskTitle === item.title);
+const match = item.taskKey
+? cards.find((card) =&gt; card.dataset.taskKey === item.taskKey)
+: cards.find((card) =&gt; card.dataset.taskTitle === item.title);
 if (match) {
 match.classList.add(&quot;is-billboard-highlight&quot;);
 match.scrollIntoView?.({ behavior: &quot;smooth&quot;, block: &quot;center&quot; });

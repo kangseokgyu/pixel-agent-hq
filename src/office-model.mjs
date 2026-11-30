@@ -227,11 +227,15 @@ export function createOfficeModel(snapshot) {
     return { checklist, subtasks };
   }
 
+  function getTaskKey(task) {
+    return task?.id || task?.url || task?.title || "";
+  }
+
   function describeTask(task, referenceDateIso) {
     const gauge = computeScheduleGauge(task, referenceDateIso);
     const progressDetail = computeTaskProgress(task);
     return {
-      taskKey: task.id || task.url || task.title || "",
+      taskKey: getTaskKey(task),
       title: task.title,
       status: task.status,
       project: projectLabel(task),
@@ -329,6 +333,7 @@ export function createOfficeModel(snapshot) {
         const gauge = computeScheduleGauge(task, todayIso);
         return {
           stepLabel: "STEP " + String(idx + 1).padStart(2, "0"),
+          taskKey: getTaskKey(task),
           title: task.title,
           status: task.status || "미정",
           dDayLabel: gauge.dDayLabel,

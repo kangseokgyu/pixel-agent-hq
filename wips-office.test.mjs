@@ -747,6 +747,37 @@ test("treats 공통 owner as shared schedule tasks and builds stepper + live tic
   assert.match(env.byId.get("wips-office-selected-title").textContent, /^여이전트의 일감/);
 });
 
+test("highlights the exact communal card by taskKey when multiple shared tasks share a title", () => {
+  const customSnapshot = {
+    snapshotDate: "2026-11-28",
+    results: [
+      { id: "comm-1", title: "정기 점검", owner: "공통", status: "예정", project: "2.3", startDate: "2026-11-20" },
+      { id: "comm-2", title: "정기 점검", owner: "공통", status: "진행", project: "2.3", startDate: "2026-11-25" },
+    ],
+  };
+  const custom = createOfficeModel(customSnapshot);
+  const view = custom.billboardView(allFilters, "2026-11-18");
+  assert.deepEqual(
+    view.scheduleTasks.map((item) => item.taskKey),
+    ["comm-1", "comm-2"],
+  );
+
+  const env = createOfficeDomHarness({ customSnapshot });
+  const stepCards = env.byId.get("wips-office-billboard").querySelectorAll(".hq-step-card");
+  const communalCards = env.byId.get("wips-office-communal-tasks").querySelectorAll(".kanban-card");
+  assert.equal(stepCards.length, 2);
+  assert.equal(communalCards.length, 2);
+  assert.deepEqual(communalCards.map((c) => c.dataset.taskKey), ["comm-1", "comm-2"]);
+
+  stepCards[1].dispatchEvent({ type: "click" });
+  assert.equal(communalCards[0].classList.contains("is-billboard-highlight"), false);
+  assert.equal(communalCards[1].classList.contains("is-billboard-highlight"), true);
+
+  stepCards[0].dispatchEvent({ type: "click" });
+  assert.equal(communalCards[0].classList.contains("is-billboard-highlight"), true);
+  assert.equal(communalCards[1].classList.contains("is-billboard-highlight"), false);
+});
+
 test("groups employee tasks into 3 active kanban lanes and renders communal list with kanban cards", () => {
   const custom = createOfficeModel({ results: [] });
   const lanes = custom.groupTasksByLane([
