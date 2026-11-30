@@ -2,14 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as notionClient from "../lib/notion-client.mjs";
+import { validateSnapshot } from "../lib/snapshot-schema.mjs";
 
 function makeNotionPage({
   id = "aaaa1111bbbb2222cccc3333dddd4444",
   title = "조회 테스트 일감",
   status = "진행",
   subTaskIds = [],
+  lastEditedTime,
 } = {}) {
-  return {
+  const page = {
     id,
     url: `https://app.notion.com/${id}`,
     properties: {
@@ -26,6 +28,8 @@ function makeNotionPage({
       "다음 확인일": { date: null },
     },
   };
+  if (lastEditedTime !== undefined) page.last_edited_time = lastEditedTime;
+  return page;
 }
 
 function jsonResponse(status, payload, headers = {}) {
@@ -402,4 +406,151 @@ test("aborts 429 retry backoff immediately on AbortSignal and guards cyclic bloc
   });
   assert.deepEqual(mapped.parentTaskIds, ["root-1"]);
   assert.deepEqual(mapped.subTaskIds, ["sub-1"]);
+});
+
+test("maps lastEditedTime and validates optional lastEditedTime field in snapshots", () => {
+  const withTimestamp = notionClient.mapNotionPage({
+    ...makeNotionPage({ id: "task-ts" }),
+    last_edited_time: "2026-11-30T01:23:45.000Z",
+  });
+  assert.equal(withTimestamp.lastEditedTime, "2026-11-30T01:23:45.000Z");
+
+  assert.equal(notionClient.mapNotionPage(makeNotionPage({ id: "task-missing" })).lastEditedTime, null);
+  assert.equal(
+    notionClient.mapNotionPage({ ...makeNotionPage({ id: "task-nonstring" }), last_edited_time: 12345 }).lastEditedTime,
+    null,
+  );
+
+  const baseSnapshot = {
+    snapshotDate: "2026-11-30",
+    timezone: "Asia/Seoul",
+    sourceUrl: "",
+    has_more: false,
+    data_source_ids: [],
+  };
+  assert.equal(validateSnapshot({
+    ...baseSnapshot,
+    results: [
+      { title: "문자열 타임스탬프", lastEditedTime: "2026-11-30T01:23:45.000Z" },
+      { title: "null 타임스탬프", lastEditedTime: null },
+      { title: "생략 타임스탬프" },
+    ],
+  }).ok, true);
+  assert.equal(validateSnapshot({
+    ...baseSnapshot,
+    results: [{ title: "잘못된 타임스탬프", lastEditedTime: 123 }],
+  }).ok, false);
+});
+
+test("reuses checklists from previousSnapshot only when normalized id and non-empty lastEditedTime match", async () => {
+  const dataSourceId = "11111111-2222-4333-8444-555555555555";
+  const fetchedBlockIds = [];
+  const previousSnapshot = {
+    results: [
+      {
+        id: "AAAA1111-BBBB-2222-CCCC-3333DDDD4444",
+        title: "변경 없음 일감",
+        status: "진행",
+        lastEditedTime: "2026-11-30T01:00:00.000Z",
+        checklist: [{ text: "캐시된 항목", done: true }],
+      },
+      {
+        id: "task-edited",
+        title: "수정됨 일감",
+        status: "진행",
+        lastEditedTime: "2026-11-30T01:00:00.000Z",
+        checklist: [{ text: "이전 항목", done: false }],
+      },
+      {
+        id: "task-null-ts",
+        title: "타임스탬프 null 일감",
+        status: "진행",
+        lastEditedTime: null,
+        checklist: [{ text: "재조회 대상 1", done: false }],
+      },
+      {
+        id: "task-empty-ts",
+        title: "타임스탬프 빈 문자열 일감",
+        status: "진행",
+        lastEditedTime: "",
+        checklist: [{ text: "재조회 대상 2", done: false }],
+      },
+    ],
+  };
+
+  const snapshot = await notionClient.fetchNotionSnapshot({
+    token: "demo_readonly_token",
+    dataSourceId,
+    strictUuid: true,
+    previousSnapshot,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("/data_sources/")) {
+        return jsonResponse(200, {
+          results: [
+            makeNotionPage({
+              id: "aaaa1111bbbb2222cccc3333dddd4444",
+              title: "변경 없음 일감",
+              status: "진행",
+              lastEditedTime: "2026-11-30T01:00:00.000Z",
+            }),
+            makeNotionPage({
+              id: "task-edited",
+              title: "수정됨 일감",
+              status: "진행",
+              lastEditedTime: "2026-11-30T02:00:00.000Z",
+            }),
+            makeNotionPage({
+              id: "task-null-ts",
+              title: "타임스탬프 null 일감",
+              status: "진행",
+            }),
+            makeNotionPage({
+              id: "task-empty-ts",
+              title: "타임스탬프 빈 문자열 일감",
+              status: "진행",
+              lastEditedTime: "",
+            }),
+            makeNotionPage({
+              id: "task-new",
+              title: "신규 일감",
+              status: "대기",
+              lastEditedTime: "2026-11-30T03:00:00.000Z",
+            }),
+          ],
+          has_more: false,
+        });
+      }
+
+      const match = href.match(/\/blocks\/([^/]+)\/children/);
+      assert.ok(match);
+      const blockId = decodeURIComponent(match[1]);
+      fetchedBlockIds.push(blockId);
+      return jsonResponse(200, {
+        results: [
+          {
+            id: `${blockId}-todo`,
+            type: "to_do",
+            has_children: false,
+            to_do: { rich_text: [{ plain_text: `${blockId} 최신 항목` }], checked: false },
+          },
+        ],
+        has_more: false,
+      });
+    },
+    sleep: async () => {},
+  });
+
+  assert.deepEqual(fetchedBlockIds.sort(), ["task-edited", "task-empty-ts", "task-new", "task-null-ts"]);
+
+  const byId = new Map(snapshot.results.map((task) => [task.id, task]));
+  const reusedTask = byId.get("aaaa1111bbbb2222cccc3333dddd4444");
+  assert.deepEqual(reusedTask.checklist, [{ text: "캐시된 항목", done: true }]);
+  reusedTask.checklist[0].done = false;
+  assert.equal(previousSnapshot.results[0].checklist[0].done, true);
+
+  assert.deepEqual(byId.get("task-edited").checklist, [{ text: "task-edited 최신 항목", done: false }]);
+  assert.deepEqual(byId.get("task-null-ts").checklist, [{ text: "task-null-ts 최신 항목", done: false }]);
+  assert.deepEqual(byId.get("task-empty-ts").checklist, [{ text: "task-empty-ts 최신 항목", done: false }]);
+  assert.deepEqual(byId.get("task-new").checklist, [{ text: "task-new 최신 항목", done: false }]);
 });

@@ -84,6 +84,7 @@ export function createSessionController({
   let sessionEpoch = 0;
   let isRefreshing = false;
   let hasCachedData = !staticMode && Array.isArray(initialSnapshot?.results) && initialSnapshot.results.length > 0;
+  let lastSnapshot = null;
 
   function resolveFetch() {
     if (typeof fetchImpl === "function") return fetchImpl;
@@ -91,7 +92,7 @@ export function createSessionController({
     return globalThis.fetch;
   }
 
-  async function queryStaticNotion(connection, signal) {
+  async function queryStaticNotion(connection, signal, previousSnapshot = null) {
     const valid = validateStaticConnection(connection);
     if (!valid.ok) throw new Error(valid.error);
     try {
@@ -99,6 +100,7 @@ export function createSessionController({
         token: valid.value.token,
         dataSourceId: valid.value.dataSourceId,
         strictUuid: true,
+        previousSnapshot,
         signal,
         fetchImpl: resolveFetch(),
       });
@@ -132,10 +134,11 @@ export function createSessionController({
       if (staticMode) {
         activeFetchController?.abort();
         activeFetchController = new AbortController();
-        const freshSnapshot = await queryStaticNotion(activeConnection, activeFetchController.signal);
+        const freshSnapshot = await queryStaticNotion(activeConnection, activeFetchController.signal, lastSnapshot);
         if (requestEpoch !== sessionEpoch) return;
         if (store.isSupported()) await store.saveSnapshot(freshSnapshot).catch(() => {});
         if (requestEpoch !== sessionEpoch) return;
+        lastSnapshot = freshSnapshot;
         hasCachedData = freshSnapshot.results.length > 0;
         modeState = "connected";
         hooks.onSnapshot(freshSnapshot);
@@ -158,6 +161,7 @@ export function createSessionController({
         throw new Error("서버가 유효한 Notion 스냅샷을 반환하지 않았습니다.");
       }
 
+      lastSnapshot = responseData;
       hasCachedData = responseData.results.length > 0;
       hooks.onSnapshot(responseData);
       hooks.setSyncStatus(hooks.formatTime(responseData.lastSuccessAt) + " 갱신", "success");
@@ -195,7 +199,12 @@ export function createSessionController({
     try {
       activeFetchController?.abort();
       activeFetchController = new AbortController();
-      const freshSnapshot = await queryStaticNotion(validation.value, activeFetchController.signal);
+      const reusableSnapshot = activeConnection &&
+        activeConnection.dataSourceId === validation.value.dataSourceId &&
+        activeConnection.token === validation.value.token
+        ? lastSnapshot
+        : null;
+      const freshSnapshot = await queryStaticNotion(validation.value, activeFetchController.signal, reusableSnapshot);
       if (submitEpoch !== sessionEpoch) return { ok: false, aborted: true };
 
       if (store.isSupported()) {
@@ -205,6 +214,7 @@ export function createSessionController({
       if (submitEpoch !== sessionEpoch) return { ok: false, aborted: true };
 
       activeConnection = validation.value;
+      lastSnapshot = freshSnapshot;
       hasCachedData = freshSnapshot.results.length > 0;
       modeState = "connected";
       hooks.onConnected(validation.value, freshSnapshot);
@@ -236,6 +246,7 @@ export function createSessionController({
     activeFetchController = null;
     stopPolling();
     activeConnection = null;
+    lastSnapshot = null;
     hasCachedData = false;
     modeState = "unconnected";
 
@@ -269,6 +280,7 @@ export function createSessionController({
 
   async function initStatic() {
     const startEpoch = sessionEpoch;
+    lastSnapshot = null;
     hooks.onResetEmpty(createEmptySnapshot());
     hooks.setStaticUnconnectedControls();
 
@@ -306,6 +318,7 @@ export function createSessionController({
     hooks.onRestoredConnection(savedConnection);
 
     if (savedSnapshot && !isEmptySnapshot(savedSnapshot)) {
+      lastSnapshot = savedSnapshot;
       hasCachedData = savedSnapshot.results.length > 0;
       hooks.onSnapshot(savedSnapshot);
       if (navigatorObj?.onLine === false) {

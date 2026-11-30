@@ -61,7 +61,7 @@ flowchart TD
 | --- | --- | --- | --- | --- | --- |
 | **IMP-1** | 내장 JSON `<` 이스케이프 및 `*.notion.so` 외부 링크 브릿지 수정 | 높음 | 완료 (PR #7 `eeedcee`, Pages 게시 완료) | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/shell/host-bridge.js` | 없음 (Wave 1) |
 | **IMP-2** | `완료` 상태 필터 보드 정합성, 전광판 고유 키 매칭, `lang="ko"` 보완 | 중간 | 완료 (완료 필터 PR #6 + 전광판 고유 키·lang=ko) | `src/office-model.mjs`, `src/office-renderer.mjs`, `src/shell/index.template.html`, `scripts/sync-office.mjs` | 없음 (Wave 1) |
-| **IMP-3** | `last_edited_time` 기반 Notion 체크리스트 증분 캐시 도입 | 중간 | 대기 | `lib/notion-client.mjs`, `lib/snapshot-schema.mjs`, `contracts/snapshot-contract.md`, `server.mjs`, `src/session-controller.mjs` | 없음 (Wave 1) |
+| **IMP-3** | `last_edited_time` 기반 Notion 체크리스트 증분 캐시 도입 | 중간 | 완료 | `lib/notion-client.mjs`, `lib/snapshot-schema.mjs`, `contracts/snapshot-contract.md`, `server.mjs`, `src/session-controller.mjs` | 없음 (Wave 1) |
 | **IMP-4** | 폴링 타이머 일원화 및 `visibilitychange`·오프라인 폴링 제어 | 중간 | 대기 | `src/session-controller.mjs`, `src/office-app.mjs`, `tests/session-controller.test.mjs` | IMP-3 (Wave 2) |
 | **IMP-5** | 커스텀 번들러·브릿지 구문 스캐너 보강 및 `REF-5` 잔여 데드 코드 정리 | 낮음~중간 | 대기 | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/office/office.css`, `src/shell/codex-host.css`, `src/seating-store.mjs` | IMP-1, IMP-2 (Wave 2) |
 | **IMP-6** | `server.mjs` 정적 CSP 헤더, CI `pull_request` 게이트, `.gitignore` 정비 | 낮음~중간 | 대기 | `server.mjs`, `.github/workflows/deploy-pages.yml`, `.gitignore`, `server.test.mjs`, `tests/deploy-workflow.test.mjs` | IMP-4, IMP-5 (Wave 3) |
@@ -132,13 +132,13 @@ flowchart TD
 - **문제 원인**:
   - `lib/notion-client.mjs` (L493-L514)에서 `fetchNotionSnapshot`이 호출될 때마다 `status !== "완료"`인 모든 일감에 대해 `GET /v1/blocks/{id}/children`을 매번 다시 요청한다. 30초 자동 폴링 환경에서 일감 수에 비례해 불필요한 API 호출이 누적되며 Notion `429` Rate Limit 발생 가능성을 높인다.
 - **구체적 변경 사항**:
-  - [ ] `mapNotionPage` (`lib/notion-client.mjs`, L38-L65)에 `lastEditedTime: typeof page?.last_edited_time === "string" ? page.last_edited_time : null` 필드를 추가한다.
-  - [ ] `lib/snapshot-schema.mjs` (`isValidTask`)와 `contracts/snapshot-contract.md`에 선택 필드 `lastEditedTime` (`string | null | undefined`)을 허용·문서화한다.
-  - [ ] `fetchNotionSnapshot`에 선택 옵션 `previousSnapshot = null`을 추가한다. `previousSnapshot.results`를 정규화 ID(`id.trim().replaceAll("-", "").toLowerCase()`) 기준 맵으로 색인하고, 현재 일감의 `lastEditedTime`이 비어 있지 않으며 이전 일감의 `lastEditedTime`과 일치하고 `Array.isArray(prevTask.checklist)`를 만족하면 블록 API를 호출하지 않고 기존 `checklist` 항목을 얕은 복사해 재사용한다.
-  - [ ] `server.mjs` (`loadSnapshot` 호출 시 `lastSnapshot` 전달)와 `src/session-controller.mjs` (메모리 내 최신 `lastSnapshot` 보관 및 `queryStaticNotion` 전달, `logout()` 시 즉시 `null` 초기화)에서 `previousSnapshot`을 연결한다.
+  - [x] `mapNotionPage` (`lib/notion-client.mjs`, L38-L65)에 `lastEditedTime: typeof page?.last_edited_time === "string" ? page.last_edited_time : null` 필드를 추가한다.
+  - [x] `lib/snapshot-schema.mjs` (`isValidTask`)와 `contracts/snapshot-contract.md`에 선택 필드 `lastEditedTime` (`string | null | undefined`)을 허용·문서화한다.
+  - [x] `fetchNotionSnapshot`에 선택 옵션 `previousSnapshot = null`을 추가한다. `previousSnapshot.results`를 정규화 ID(`id.trim().replaceAll("-", "").toLowerCase()`) 기준 맵으로 색인하고, 현재 일감의 `lastEditedTime`이 비어 있지 않으며 이전 일감의 `lastEditedTime`과 일치하고 `Array.isArray(prevTask.checklist)`를 만족하면 블록 API를 호출하지 않고 기존 `checklist` 항목을 얕은 복사해 재사용한다.
+  - [x] `server.mjs` (`loadSnapshot` 호출 시 `lastSnapshot` 전달)와 `src/session-controller.mjs` (메모리 내 최신 `lastSnapshot` 보관 및 `queryStaticNotion` 전달, `logout()` 시 즉시 `null` 초기화)에서 `previousSnapshot`을 연결한다.
 - **검증**:
-  - [ ] `tests/notion-client.test.mjs`: `previousSnapshot` 전달 시 `last_edited_time`이 동일한 일감은 `/blocks/{id}/children` 요청이 생략되고, `last_edited_time`이 변경되었거나 신규 일감인 경우만 블록 API가 호출되는지 검증.
-  - [ ] `server.test.mjs` 및 `tests/session-controller.test.mjs`: 연속 2회 폴링 시 2회차에서 변경 없는 일감의 체크리스트가 보존되면서 블록 호출 수가 감소하는지 검증(로그아웃 후 재연결 시 캐시가 남지 않음도 확인).
+  - [x] `tests/notion-client.test.mjs`: `previousSnapshot` 전달 시 `last_edited_time`이 동일한 일감은 `/blocks/{id}/children` 요청이 생략되고, `last_edited_time`이 변경되었거나 신규 일감인 경우만 블록 API가 호출되는지 검증.
+  - [x] `server.test.mjs` 및 `tests/session-controller.test.mjs`: 연속 2회 폴링 시 2회차에서 변경 없는 일감의 체크리스트가 보존되면서 블록 호출 수가 감소하는지 검증(로그아웃 후 재연결 시 캐시가 남지 않음도 확인).
 - **완료 조건**: 기존 테스트 회귀 없이 증분 캐시 단위 테스트 및 `verify-dist.mjs` 통과.
 
 ---

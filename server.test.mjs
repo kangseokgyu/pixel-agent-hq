@@ -89,6 +89,7 @@ test("maps every WIPS property and retains new select values", () => {
   assert.deepEqual(task, {
     id: "0123456789abcdef0123456789abcdef",
     url: "https://app.notion.com/0123456789abcdef0123456789abcdef",
+    lastEditedTime: null,
     title: "테스트 일감",
     parentTaskIds: [],
     subTaskIds: [],
@@ -104,6 +105,12 @@ test("maps every WIPS property and retains new select values", () => {
     endDate: "2026-12-03",
     checkDate: "2026-11-30",
   });
+
+  const withEditedTime = mapNotionPage({
+    ...makePage(),
+    last_edited_time: "2026-11-30T01:00:00.000Z",
+  });
+  assert.equal(withEditedTime.lastEditedTime, "2026-11-30T01:00:00.000Z");
 
   const unassigned = mapNotionPage(makePage({ owner: null, project: null, status: null }));
   assert.equal(unassigned.owner, null);
@@ -493,4 +500,70 @@ test("handles HEAD, 405 method errors, and typed NotionApiError HTTP statuses", 
 
   nextError = new NotionApiError("Timed out", { code: "NOTION_TIMEOUT", status: 504 });
   assert.equal((await fetch(`${baseUrl}/api/tasks`)).status, 504);
+});
+
+test("reuses unchanged checklists across consecutive /api/tasks polls via lastSnapshot", async (t) => {
+  let pollNumber = 0;
+  const blockCallsByPoll = [];
+
+  const server = createWipsServer({
+    staticDir: projectDir,
+    initialSnapshot: { ...snapshot, results: [] },
+    token: "test-token",
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("/data_sources/")) {
+        pollNumber += 1;
+        blockCallsByPoll.push([]);
+        return jsonResponse(200, {
+          results: [
+            {
+              ...makePage({ id: "task-same", title: "그대로 일감", status: "진행" }),
+              last_edited_time: "2026-11-30T01:00:00.000Z",
+            },
+            {
+              ...makePage({ id: "task-changed", title: "변경 일감", status: "진행" }),
+              last_edited_time: pollNumber === 1 ? "2026-11-30T01:00:00.000Z" : "2026-11-30T02:00:00.000Z",
+            },
+          ],
+          has_more: false,
+        });
+      }
+
+      const match = href.match(/\/blocks\/([^/]+)\/children/);
+      assert.ok(match);
+      const blockId = decodeURIComponent(match[1]);
+      blockCallsByPoll[pollNumber - 1].push(blockId);
+      return jsonResponse(200, {
+        results: [
+          {
+            id: `${blockId}-todo-${pollNumber}`,
+            type: "to_do",
+            has_children: false,
+            to_do: { rich_text: [{ plain_text: `${blockId} v${pollNumber}` }], checked: pollNumber > 1 },
+          },
+        ],
+        has_more: false,
+      });
+    },
+  });
+  const port = await listen(server);
+  t.after(() => close(server));
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const firstRes = await fetch(`${baseUrl}/api/tasks`);
+  assert.equal(firstRes.status, 200);
+  const firstBody = await firstRes.json();
+  assert.deepEqual(blockCallsByPoll[0].sort(), ["task-changed", "task-same"]);
+
+  const secondRes = await fetch(`${baseUrl}/api/tasks`);
+  assert.equal(secondRes.status, 200);
+  const secondBody = await secondRes.json();
+  assert.deepEqual(blockCallsByPoll[1], ["task-changed"]);
+
+  const firstById = new Map(firstBody.results.map((item) => [item.id, item]));
+  const secondById = new Map(secondBody.results.map((item) => [item.id, item]));
+  assert.deepEqual(firstById.get("task-same").checklist, [{ text: "task-same v1", done: false }]);
+  assert.deepEqual(secondById.get("task-same").checklist, [{ text: "task-same v1", done: false }]);
+  assert.deepEqual(secondById.get("task-changed").checklist, [{ text: "task-changed v2", done: true }]);
 });

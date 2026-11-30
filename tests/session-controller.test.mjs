@@ -173,3 +173,92 @@ test("session controller deduplicates concurrent local refreshes and discards la
   assert.equal(connectResult.aborted, true);
   assert.equal(staticHooks.logs.snapshots.length, 0);
 });
+
+test("session controller caches checklists across static polls by lastEditedTime and clears cache on logout", async () => {
+  const { logs, hooks } = makeHooks();
+  const opfs = makeMemoryOpfs();
+  let queryCount = 0;
+  const blockCallsByQuery = [];
+
+  const controller = createSessionController({
+    initialSnapshot: createEmptySnapshot(),
+    explicitMode: "static",
+    windowObj: {
+      location: { origin: "https://owner.github.io" },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      dispatchEvent() {},
+    },
+    navigatorObj: { onLine: true },
+    opfsStore: opfs,
+    hooks,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("/data_sources/")) {
+        queryCount += 1;
+        blockCallsByQuery.push([]);
+        const changedTimestamp = queryCount === 2 ? "2026-11-30T02:00:00.000Z" : "2026-11-30T01:00:00.000Z";
+        return new Response(JSON.stringify({
+          results: [
+            {
+              id: "task-same",
+              url: "https://app.notion.com/task-same",
+              last_edited_time: "2026-11-30T01:00:00.000Z",
+              properties: {
+                일감: { title: [{ plain_text: "유지 일감" }] },
+                담당자: { select: { name: "sb" } },
+                상태: { status: { name: "진행" } },
+              },
+            },
+            {
+              id: "task-changed",
+              url: "https://app.notion.com/task-changed",
+              last_edited_time: changedTimestamp,
+              properties: {
+                일감: { title: [{ plain_text: "변경 일감" }] },
+                담당자: { select: { name: "sb" } },
+                상태: { status: { name: "진행" } },
+              },
+            },
+          ],
+          has_more: false,
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+
+      const match = href.match(/\/blocks\/([^/]+)\/children/);
+      assert.ok(match);
+      const blockId = decodeURIComponent(match[1]);
+      blockCallsByQuery[queryCount - 1].push(blockId);
+      return new Response(JSON.stringify({
+        results: [
+          {
+            id: `${blockId}-todo-${queryCount}`,
+            type: "to_do",
+            has_children: false,
+            to_do: { rich_text: [{ plain_text: `${blockId} q${queryCount}` }], checked: queryCount === 2 },
+          },
+        ],
+        has_more: false,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+
+  const credentials = {
+    token: "demo_token_abc123",
+    dataSourceId: "11111111-2222-4333-8444-555555555555",
+  };
+
+  assert.equal((await controller.connect(credentials)).ok, true);
+  assert.deepEqual(blockCallsByQuery[0].sort(), ["task-changed", "task-same"]);
+
+  await controller.refresh();
+  assert.deepEqual(blockCallsByQuery[1], ["task-changed"]);
+
+  const secondById = new Map(logs.snapshots[1].results.map((item) => [item.id, item]));
+  assert.deepEqual(secondById.get("task-same").checklist, [{ text: "task-same q1", done: false }]);
+  assert.deepEqual(secondById.get("task-changed").checklist, [{ text: "task-changed q2", done: true }]);
+
+  await controller.logout();
+  assert.equal((await controller.connect(credentials)).ok, true);
+  assert.deepEqual(blockCallsByQuery[2].sort(), ["task-changed", "task-same"]);
+});

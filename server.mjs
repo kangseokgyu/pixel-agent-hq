@@ -118,6 +118,7 @@ export function createWipsServer({
   function startRefresh() {
     const refresh = Promise.resolve()
       .then(() => loadSnapshot({
+        previousSnapshot: lastSnapshot,
         onRateLimit(milliseconds) {
           if (milliseconds > 0) cooldownUntil = Math.max(cooldownUntil, now() + milliseconds);
         },
