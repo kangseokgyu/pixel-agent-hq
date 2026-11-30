@@ -265,20 +265,6 @@ hr {
   gap: 8px;
 }
 
-.viz-controls &gt; .form-label {
-  display: grid;
-  min-width: min(100%, 260px);
-  flex: 1 1 280px;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 2px 12px;
-  margin-bottom: 0;
-}
-
-.viz-controls &gt; .form-label &gt; .form-select {
-  grid-column: 1 / -1;
-}
-
 .btn,
 .form-select {
   font: inherit;
@@ -1978,11 +1964,6 @@ html&gt;body {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   font-variant-numeric: tabular-nums;
 }
-#wips-office-root .kanban-cards {
-  display: grid;
-  gap: calc(var(--font-size-base) * 0.45);
-  min-width: 0;
-}
 #wips-office-root .kanban-card {
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.85);
@@ -2683,7 +2664,7 @@ return order;
 getDraggingOwner() {
 return draggingOwner;
 },
-syncEmployees(employees) {
+syncEmployees() {
 order = normalizeSeating(order);
 return order;
 },
@@ -3731,7 +3712,7 @@ const view = model.viewForEmployee(selectedEmployee, filters);
 nodes.summaryNode.textContent = &quot;현재 표시 &quot; + summary.total + &quot; / &quot; + summary.snapshotTotal + &quot;개 · 미배정 &quot; + summary.unassigned + &quot;개&quot;;
 renderStatusCounts(model, nodes.countsNode, summary);
 renderBillboard(model, filters, nodes, onSelectEmployee);
-const seatingOrder = seatingStore.syncEmployees(model.employees);
+const seatingOrder = seatingStore.syncEmployees();
 const wsCtx = {
 filters,
 model,

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { buildOfficeHtml } from "../scripts/bundle-office.mjs";
 import {
@@ -9,7 +13,7 @@ import {
   OUTER_CSP,
   SRCDOC_CSP,
   buildShellIndexHtml,
-  buildSyncedIndexHtml,
+  extractFunctionIife,
   syncOfficeHtml,
   unescapeHtmlAttr,
 } from "../scripts/sync-office.mjs";
@@ -21,13 +25,13 @@ const emptySnapshot = JSON.parse(readFileSync(`${rootDir}fixtures/empty-snapshot
 const sourceData = JSON.parse(readFileSync(`${rootDir}wips-data.json`, "utf8"));
 
 test("produces byte-identical index.html output for identical inputs", () => {
-  const first = buildSyncedIndexHtml({ indexHtml, officeHtml, emptySnapshot, empty: false });
-  const second = buildSyncedIndexHtml({ indexHtml, officeHtml, emptySnapshot, empty: false });
+  const first = buildShellIndexHtml({ rootDir, officeHtml, emptySnapshot, empty: false });
+  const second = buildShellIndexHtml({ rootDir, officeHtml, emptySnapshot, empty: false });
   assert.equal(first, second);
 });
 
 test("removes all banned external CDN domains and innerHTML from both outer and srcdoc HTML", () => {
-  const built = buildSyncedIndexHtml({ indexHtml, officeHtml, emptySnapshot, empty: true });
+  const built = buildShellIndexHtml({ rootDir, officeHtml, emptySnapshot, empty: true });
   const rawSrcdoc = built.match(/\bdata-srcdoc="([\s\S]*?)"/)?.[1];
   assert.ok(rawSrcdoc, "built index.html includes data-srcdoc");
   const srcdoc = unescapeHtmlAttr(rawSrcdoc);
@@ -46,7 +50,7 @@ test("removes all banned external CDN domains and innerHTML from both outer and 
 });
 
 test("strips all task titles, real DATA_SOURCE_ID, and SOURCE_URL in empty static mode", () => {
-  const built = buildSyncedIndexHtml({ indexHtml, officeHtml, emptySnapshot, empty: true });
+  const built = buildShellIndexHtml({ rootDir, officeHtml, emptySnapshot, empty: true });
   const rawSrcdoc = built.match(/\bdata-srcdoc="([\s\S]*?)"/)?.[1];
   const srcdoc = unescapeHtmlAttr(rawSrcdoc);
   const embedded = JSON.parse(srcdoc.match(/<script type="application\/json" id="wips-office-data">([\s\S]*?)<\/script>/)?.[1]);
@@ -63,10 +67,7 @@ test("strips all task titles, real DATA_SOURCE_ID, and SOURCE_URL in empty stati
   }
 });
 
-test("syncOfficeHtml check reports drift when generated HTML or source CSS differs", async () => {
-  const { mkdtempSync, cpSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
+test("syncOfficeHtml check reports drift when generated HTML or source CSS differs", () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "wips-sync-check-"));
   try {
     for (const rel of ["index.html", "wips-office.html", "wips-data.json"]) {
@@ -167,4 +168,124 @@ test('declares lang="ko" on both the outer shell and inner srcdoc document', () 
   const syncedSrcdoc = unescapeHtmlAttr(indexHtml.match(/\bdata-srcdoc="([\s\S]*?)"/)?.[1]);
   assert.equal(indexHtml.includes('<html lang="ko" data-visualize-standalone>'), true);
   assert.equal(syncedSrcdoc.includes('<html lang="ko" data-visualize-standalone>'), true);
+});
+
+test("extractFunctionIife handles comments, strings, regexes, and template literals safely", () => {
+  const source = [
+    "// export function innerHostBridge() { fake(); }",
+    '/* export function innerHostBridge() { "unbalanced }"; */',
+    'const fake = "export function innerHostBridge() { }";',
+    "const fakeTmpl = `export function innerHostBridge() { ${'{' } }`;",
+    "export function innerHostBridge() {",
+    '  // unbalanced } and ` in line comment',
+    "  /* block } { ` comment */",
+    '  const a = "} \\" }";',
+    "  const b = '} \\' {';",
+    "  const r1 = /}\\//g;",
+    "  const r2 = /[{}]/;",
+    "  const obj = { nested: `val \\${ignored} ${`inner-${1 + 2}`}` };",
+    "  return { a, b, r1Ok: r1.test('}/'), r2Ok: r2.test('{'), nested: obj.nested };",
+    "}",
+    "export function trailing() { return 'ok'; }",
+  ].join("\n");
+
+  const iife = extractFunctionIife(source, "innerHostBridge");
+  const result = vm.runInNewContext(iife.replace(/;\s*$/, ""), {});
+  assert.deepEqual({ ...result }, {
+    a: '} " }',
+    b: "} ' {",
+    r1Ok: true,
+    r2Ok: true,
+    nested: "val ${ignored} inner-3",
+  });
+
+  assert.throws(
+    () => extractFunctionIife("export function missing() {}", "innerHostBridge"),
+    /Could not find innerHostBridge/,
+  );
+  assert.throws(
+    () => extractFunctionIife('export function innerHostBridge() { const x = "unclosed; }', "innerHostBridge"),
+    /Unterminated innerHostBridge block/,
+  );
+  assert.throws(
+    () => extractFunctionIife("export function innerHostBridge() { const x = `unclosed ${1}; }", "innerHostBridge"),
+    /Unterminated innerHostBridge block/,
+  );
+  assert.throws(
+    () => extractFunctionIife("export function innerHostBridge() { /* unclosed }", "innerHostBridge"),
+    /Unterminated innerHostBridge block/,
+  );
+});
+
+test("syncOfficeHtml check compares targetPath when outPath is specified", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "wips-sync-out-check-"));
+  try {
+    for (const rel of ["index.html", "wips-office.html", "wips-data.json"]) {
+      cpSync(join(rootDir, rel), join(tempRoot, rel));
+    }
+    cpSync(join(rootDir, "fixtures"), join(tempRoot, "fixtures"), { recursive: true });
+    cpSync(join(rootDir, "lib"), join(tempRoot, "lib"), { recursive: true });
+    cpSync(join(rootDir, "src"), join(tempRoot, "src"), { recursive: true });
+
+    const missingTarget = syncOfficeHtml({
+      rootDir: tempRoot,
+      outPath: "dist/index.html",
+      empty: true,
+      check: true,
+    });
+    assert.equal(missingTarget.ok, false);
+    assert.deepEqual(missingTarget.drifted, ["dist/index.html"]);
+
+    syncOfficeHtml({
+      rootDir: tempRoot,
+      outPath: "dist/index.html",
+      empty: true,
+    });
+    const cleanTarget = syncOfficeHtml({
+      rootDir: tempRoot,
+      outPath: "dist/index.html",
+      empty: true,
+      check: true,
+    });
+    assert.equal(cleanTarget.ok, true);
+    assert.deepEqual(cleanTarget.drifted, []);
+
+    const distIndexPath = join(tempRoot, "dist/index.html");
+    writeFileSync(distIndexPath, `${readFileSync(distIndexPath, "utf8")}\n<!-- drift -->\n`);
+    const driftedTarget = syncOfficeHtml({
+      rootDir: tempRoot,
+      outPath: "dist/index.html",
+      empty: true,
+      check: true,
+    });
+    assert.equal(driftedTarget.ok, false);
+    assert.deepEqual(driftedTarget.drifted, ["dist/index.html"]);
+
+    const cliOutPath = join(tempRoot, "cli-out.html");
+    const syncRes = spawnSync(
+      process.execPath,
+      [join(rootDir, "scripts/sync-office.mjs"), "--empty", "--out", cliOutPath],
+      { cwd: tempRoot, encoding: "utf8" },
+    );
+    assert.equal(syncRes.status, 0, syncRes.stderr);
+
+    const checkCleanCli = spawnSync(
+      process.execPath,
+      [join(rootDir, "scripts/sync-office.mjs"), "--empty", "--out", cliOutPath, "--check"],
+      { cwd: tempRoot, encoding: "utf8" },
+    );
+    assert.equal(checkCleanCli.status, 0, checkCleanCli.stderr);
+    assert.match(checkCleanCli.stdout, /sync-office: OK/);
+
+    writeFileSync(cliOutPath, `${readFileSync(cliOutPath, "utf8")}\n<!-- cli drift -->\n`);
+    const checkDriftCli = spawnSync(
+      process.execPath,
+      [join(rootDir, "scripts/sync-office.mjs"), "--empty", "--out", cliOutPath, "--check"],
+      { cwd: tempRoot, encoding: "utf8" },
+    );
+    assert.equal(checkDriftCli.status, 1);
+    assert.match(checkDriftCli.stderr, /SYNC-CHECK DRIFT/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });

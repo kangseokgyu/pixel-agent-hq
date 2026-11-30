@@ -411,7 +411,7 @@ export function renderOfficeView(ctx) {
   renderStatusCounts(model, nodes.countsNode, summary);
   renderBillboard(model, filters, nodes, onSelectEmployee);
 
-  const seatingOrder = seatingStore.syncEmployees(model.employees);
+  const seatingOrder = seatingStore.syncEmployees();
   const wsCtx = {
     filters,
     model,

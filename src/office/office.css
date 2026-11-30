@@ -873,11 +873,6 @@
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   font-variant-numeric: tabular-nums;
 }
-#wips-office-root .kanban-cards {
-  display: grid;
-  gap: calc(var(--font-size-base) * 0.45);
-  min-width: 0;
-}
 #wips-office-root .kanban-card {
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.85);
