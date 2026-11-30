@@ -62,7 +62,7 @@ flowchart TD
 | **IMP-1** | 내장 JSON `<` 이스케이프 및 `*.notion.so` 외부 링크 브릿지 수정 | 높음 | 완료 (PR #7 `eeedcee`, Pages 게시 완료) | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/shell/host-bridge.js` | 없음 (Wave 1) |
 | **IMP-2** | `완료` 상태 필터 보드 정합성, 전광판 고유 키 매칭, `lang="ko"` 보완 | 중간 | 완료 (완료 필터 PR #6 + 전광판 고유 키·lang=ko) | `src/office-model.mjs`, `src/office-renderer.mjs`, `src/shell/index.template.html`, `scripts/sync-office.mjs` | 없음 (Wave 1) |
 | **IMP-3** | `last_edited_time` 기반 Notion 체크리스트 증분 캐시 도입 | 중간 | 완료 | `lib/notion-client.mjs`, `lib/snapshot-schema.mjs`, `contracts/snapshot-contract.md`, `server.mjs`, `src/session-controller.mjs` | 없음 (Wave 1) |
-| **IMP-4** | 폴링 타이머 일원화 및 `visibilitychange`·오프라인 폴링 제어 | 중간 | 대기 | `src/session-controller.mjs`, `src/office-app.mjs`, `tests/session-controller.test.mjs` | IMP-3 (Wave 2) |
+| **IMP-4** | 폴링 타이머 일원화 및 `visibilitychange`·오프라인 폴링 제어 | 중간 | 완료 | `src/session-controller.mjs`, `src/office-app.mjs`, `tests/session-controller.test.mjs` | IMP-3 (Wave 2) |
 | **IMP-5** | 커스텀 번들러·브릿지 구문 스캐너 보강 및 `REF-5` 잔여 데드 코드 정리 | 낮음~중간 | 대기 | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/office/office.css`, `src/shell/codex-host.css`, `src/seating-store.mjs` | IMP-1, IMP-2 (Wave 2) |
 | **IMP-6** | `server.mjs` 정적 CSP 헤더, CI `pull_request` 게이트, `.gitignore` 정비 | 낮음~중간 | 대기 | `server.mjs`, `.github/workflows/deploy-pages.yml`, `.gitignore`, `server.test.mjs`, `tests/deploy-workflow.test.mjs` | IMP-4, IMP-5 (Wave 3) |
 
@@ -156,11 +156,11 @@ flowchart TD
   2. `src/session-controller.mjs` (`initStatic` L311-L317)에서 `navigatorObj?.onLine === false`인 초기 오프라인 분기에서도 `startPolling()`을 호출하여 오프라인 상태에서 30초마다 실패 요청을 반복한다.
   3. 브라우저 탭이 비활성(`document.visibilityState === "hidden"`)일 때도 30초 폴링이 계속 실행된다.
 - **구체적 변경 사항**:
-  - [ ] `createSessionController`에 `initLocal()` 메서드를 추가(또는 `startPolling()` 외부 노출 유지)하여 로컬 모드의 초기 `refresh()`와 30초 폴링 타이머도 단일 `pollTimerId`로 관리하고 `office-app.mjs`의 직접 `setInterval` 호출을 제거한다.
-  - [ ] 오프라인 상태(`initStatic` 오프라인 분기 및 `handleOffline()`)에서는 `stopPolling()`을 유지하여 불필요한 주기적 실패를 차단하고, `handleOnline()` 시 오프라인 배너를 지운 뒤 `refresh()` 및 `startPolling()`을 재개한다.
-  - [ ] `visibilitychange` 이벤트 처리(`handleVisibilityChange()` 또는 컨트롤러 내부/앱 연결): `documentObj?.visibilityState === "hidden"`일 때는 `stopPolling()`을 호출하고, `"visible"`로 복귀 시 활성 세션(로컬 모드 또는 정적 `activeConnection` 존재)이고 오프라인이 아니면 즉시 `refresh()` 및 `startPolling()`을 수행한다.
+  - [x] `createSessionController`에 `initLocal()` 메서드를 추가(또는 `startPolling()` 외부 노출 유지)하여 로컬 모드의 초기 `refresh()`와 30초 폴링 타이머도 단일 `pollTimerId`로 관리하고 `office-app.mjs`의 직접 `setInterval` 호출을 제거한다.
+  - [x] 오프라인 상태(`initStatic` 오프라인 분기 및 `handleOffline()`)에서는 `stopPolling()`을 유지하여 불필요한 주기적 실패를 차단하고, `handleOnline()` 시 오프라인 배너를 지운 뒤 `refresh()` 및 `startPolling()`을 재개한다.
+  - [x] `visibilitychange` 이벤트 처리(`handleVisibilityChange()` 또는 컨트롤러 내부/앱 연결): `documentObj?.visibilityState === "hidden"`일 때는 `stopPolling()`을 호출하고, `"visible"`로 복귀 시 활성 세션(로컬 모드 또는 정적 `activeConnection` 존재)이고 오프라인이 아니면 즉시 `refresh()` 및 `startPolling()`을 수행한다.
 - **검증**:
-  - [ ] `tests/session-controller.test.mjs`에 로컬 모드 타이머 단일 등록, 오프라인 부팅/오프라인 전환 시 `fetch` 0회 유지, `hidden` → `visible` 전환 시 폴링 중지 및 즉시 갱신 재개 테스트 추가.
+  - [x] `tests/session-controller.test.mjs`에 로컬 모드 타이머 단일 등록, 오프라인 부팅/오프라인 전환 시 `fetch` 0회 유지, `hidden` → `visible` 전환 시 폴링 중지 및 즉시 갱신 재개 테스트 추가.
 - **완료 조건**: `node --test`, `sync-office.mjs --check`, `verify-dist.mjs` 통과.
 
 ---

@@ -228,6 +228,7 @@ const sessionController = createSessionController({
   explicitMode: window.__WIPS_RUNTIME_MODE,
   windowObj: window,
   navigatorObj: navigator,
+  documentObj: document,
   hooks: {
     formatTime: (value) => formatSuccessTime(value, snapshot.snapshotDate),
     getLastSuccessAt: () => snapshot.lastSuccessAt,
@@ -361,16 +362,15 @@ connectionForm?.addEventListener("keydown", (event) => {
   }
 });
 
+window.addEventListener?.("offline", () => sessionController.handleOffline());
+window.addEventListener?.("online", () => sessionController.handleOnline());
+document.addEventListener?.("visibilitychange", () => sessionController.handleVisibilityChange());
+
 if (sessionController.isStaticMode()) {
-  window.addEventListener?.("offline", () => sessionController.handleOffline());
-  window.addEventListener?.("online", () => sessionController.handleOnline());
   void sessionController.initStatic();
 } else {
   setSafeHref(sourceNode, snapshot.sourceUrl);
   render();
   setSyncStatus("동기화 중…", "loading");
-  void sessionController.refresh();
-  window.setInterval(() => {
-    void sessionController.refresh();
-  }, 30_000);
+  void sessionController.initLocal();
 }

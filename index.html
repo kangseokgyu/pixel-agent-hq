@@ -4584,6 +4584,7 @@ initialSnapshot,
 explicitMode,
 windowObj = globalThis.window,
 navigatorObj = globalThis.navigator,
+documentObj = typeof document !== &quot;undefined&quot; ? document : globalThis.document,
 fetchImpl,
 opfsStore,
 hooks,
@@ -4624,6 +4625,15 @@ return { ...snap, lastSuccessAt: new Date().toISOString() };
 throw formatStaticNotionError(error);
 }
 }
+function hasActiveSession() {
+return !staticMode || Boolean(activeConnection);
+}
+function isOffline() {
+return navigatorObj?.onLine === false;
+}
+function isHidden() {
+return documentObj?.visibilityState === &quot;hidden&quot;;
+}
 function stopPolling() {
 if (pollTimerId !== null) {
 windowObj?.clearInterval?.(pollTimerId);
@@ -4632,6 +4642,7 @@ pollTimerId = null;
 }
 function startPolling() {
 if (pollTimerId !== null) return;
+if (!hasActiveSession() || isOffline() || isHidden()) return;
 pollTimerId = windowObj?.setInterval?.(refresh, 30_000) ?? null;
 }
 async function refresh() {
@@ -4676,6 +4687,7 @@ hooks.onSnapshot(responseData);
 hooks.setSyncStatus(hooks.formatTime(responseData.lastSuccessAt) + &quot; 갱신&quot;, &quot;success&quot;);
 } catch (error) {
 if (requestEpoch !== sessionEpoch || error?.code === &quot;NOTION_ABORTED&quot;) return;
+if (isOffline()) stopPolling();
 const detail = error.responseData || responseData;
 const fallbackTime = staticMode ? hooks.getLastSuccessAt() : detail?.lastSuccessAt;
 const message = error.message || &quot;서버에 연결할 수 없습니다. 연결 상태를 확인하세요.&quot;;
@@ -4777,8 +4789,26 @@ hooks.onLoggedOut(createEmptySnapshot());
 hooks.setConnectionMessage(&quot;로그아웃되었습니다. 이 기기에서 토큰·연결 정보와 업무 데이터를 삭제했습니다.&quot;, &quot;info&quot;);
 hooks.setSyncStatus(&quot;로그아웃됨&quot;, &quot;idle&quot;);
 }
+async function initLocal() {
+if (staticMode) return;
+if (isOffline()) {
+stopPolling();
+hooks.setSyncStatus(&quot;오프라인 · &quot; + hooks.formatTime(hooks.getLastSuccessAt()), &quot;error&quot;);
+return;
+}
+if (isHidden()) {
+stopPolling();
+return;
+}
+startPolling();
+await refresh();
+if (isOffline() || isHidden()) {
+stopPolling();
+}
+}
 async function initStatic() {
 const startEpoch = sessionEpoch;
+stopPolling();
 lastSnapshot = null;
 hooks.onResetEmpty(createEmptySnapshot());
 hooks.setStaticUnconnectedControls();
@@ -4815,42 +4845,75 @@ if (savedSnapshot &amp;&amp; !isEmptySnapshot(savedSnapshot)) {
 lastSnapshot = savedSnapshot;
 hasCachedData = savedSnapshot.results.length &gt; 0;
 hooks.onSnapshot(savedSnapshot);
-if (navigatorObj?.onLine === false) {
+if (isOffline()) {
 modeState = &quot;offline-cached&quot;;
 hooks.setOfflineBanner(&quot;오프라인 상태입니다. 기기 OPFS에 저장된 마지막 조회 데이터를 표시합니다.&quot;);
 hooks.setSyncStatus(&quot;오프라인 · &quot; + hooks.formatTime(savedSnapshot.lastSuccessAt), &quot;error&quot;);
-startPolling();
+stopPolling();
 return;
 }
 }
+if (isOffline()) {
+modeState = &quot;connected&quot;;
+hooks.setSyncStatus(&quot;오프라인 상태입니다. 네트워크 연결을 확인하세요.&quot;, &quot;error&quot;);
+stopPolling();
+return;
+}
+if (isHidden()) {
+modeState = &quot;connected&quot;;
+stopPolling();
+return;
+}
 modeState = &quot;connected&quot;;
 await refresh();
-if (startEpoch === sessionEpoch &amp;&amp; activeConnection) {
+if (startEpoch === sessionEpoch &amp;&amp; activeConnection &amp;&amp; !isOffline() &amp;&amp; !isHidden()) {
 startPolling();
 }
 }
 function handleOffline() {
+stopPolling();
 if (staticMode &amp;&amp; activeConnection &amp;&amp; hasCachedData) {
 modeState = &quot;offline-cached&quot;;
 hooks.setOfflineBanner(&quot;오프라인 상태입니다. 기기 OPFS에 저장된 마지막 조회 데이터를 표시합니다.&quot;);
 }
 }
 function handleOnline() {
-if (staticMode &amp;&amp; activeConnection) {
+if (!hasActiveSession()) return;
+if (staticMode) {
 hooks.setOfflineBanner(&quot;&quot;);
+}
+if (isHidden()) {
+stopPolling();
+return;
+}
 void refresh();
+startPolling();
+}
+function handleVisibilityChange() {
+if (isHidden()) {
+stopPolling();
+return;
+}
+if (documentObj?.visibilityState &amp;&amp; documentObj.visibilityState !== &quot;visible&quot;) {
+return;
+}
+if (hasActiveSession() &amp;&amp; !isOffline()) {
+void refresh();
+startPolling();
 }
 }
 return {
 isStaticMode: () =&gt; staticMode,
 getModeState: () =&gt; modeState,
 getActiveConnection: () =&gt; activeConnection,
+initLocal,
 initStatic,
 connect,
 refresh,
 logout,
 handleOffline,
 handleOnline,
+handleVisibilityChange,
 startPolling,
 stopPolling,
 };
@@ -5063,6 +5126,7 @@ initialSnapshot: snapshot,
 explicitMode: window.__WIPS_RUNTIME_MODE,
 windowObj: window,
 navigatorObj: navigator,
+documentObj: document,
 hooks: {
 formatTime: (value) =&gt; formatSuccessTime(value, snapshot.snapshotDate),
 getLastSuccessAt: () =&gt; snapshot.lastSuccessAt,
@@ -5192,18 +5256,16 @@ event.preventDefault();
 void submitConnection();
 }
 });
-if (sessionController.isStaticMode()) {
 window.addEventListener?.(&quot;offline&quot;, () =&gt; sessionController.handleOffline());
 window.addEventListener?.(&quot;online&quot;, () =&gt; sessionController.handleOnline());
+document.addEventListener?.(&quot;visibilitychange&quot;, () =&gt; sessionController.handleVisibilityChange());
+if (sessionController.isStaticMode()) {
 void sessionController.initStatic();
 } else {
 setSafeHref(sourceNode, snapshot.sourceUrl);
 render();
 setSyncStatus(&quot;동기화 중…&quot;, &quot;loading&quot;);
-void sessionController.refresh();
-window.setInterval(() =&gt; {
-void sessionController.refresh();
-}, 30_000);
+void sessionController.initLocal();
 }
 })();
 &lt;/script&gt;

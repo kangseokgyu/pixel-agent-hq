@@ -66,6 +66,7 @@ export function createSessionController({
   explicitMode,
   windowObj = globalThis.window,
   navigatorObj = globalThis.navigator,
+  documentObj = typeof document !== "undefined" ? document : globalThis.document,
   fetchImpl,
   opfsStore,
   hooks,
@@ -110,6 +111,18 @@ export function createSessionController({
     }
   }
 
+  function hasActiveSession() {
+    return !staticMode || Boolean(activeConnection);
+  }
+
+  function isOffline() {
+    return navigatorObj?.onLine === false;
+  }
+
+  function isHidden() {
+    return documentObj?.visibilityState === "hidden";
+  }
+
   function stopPolling() {
     if (pollTimerId !== null) {
       windowObj?.clearInterval?.(pollTimerId);
@@ -119,6 +132,7 @@ export function createSessionController({
 
   function startPolling() {
     if (pollTimerId !== null) return;
+    if (!hasActiveSession() || isOffline() || isHidden()) return;
     pollTimerId = windowObj?.setInterval?.(refresh, 30_000) ?? null;
   }
 
@@ -167,6 +181,7 @@ export function createSessionController({
       hooks.setSyncStatus(hooks.formatTime(responseData.lastSuccessAt) + " 갱신", "success");
     } catch (error) {
       if (requestEpoch !== sessionEpoch || error?.code === "NOTION_ABORTED") return;
+      if (isOffline()) stopPolling();
       const detail = error.responseData || responseData;
       const fallbackTime = staticMode ? hooks.getLastSuccessAt() : detail?.lastSuccessAt;
       const message = error.message || "서버에 연결할 수 없습니다. 연결 상태를 확인하세요.";
@@ -278,8 +293,27 @@ export function createSessionController({
     hooks.setSyncStatus("로그아웃됨", "idle");
   }
 
+  async function initLocal() {
+    if (staticMode) return;
+    if (isOffline()) {
+      stopPolling();
+      hooks.setSyncStatus("오프라인 · " + hooks.formatTime(hooks.getLastSuccessAt()), "error");
+      return;
+    }
+    if (isHidden()) {
+      stopPolling();
+      return;
+    }
+    startPolling();
+    await refresh();
+    if (isOffline() || isHidden()) {
+      stopPolling();
+    }
+  }
+
   async function initStatic() {
     const startEpoch = sessionEpoch;
+    stopPolling();
     lastSnapshot = null;
     hooks.onResetEmpty(createEmptySnapshot());
     hooks.setStaticUnconnectedControls();
@@ -321,23 +355,37 @@ export function createSessionController({
       lastSnapshot = savedSnapshot;
       hasCachedData = savedSnapshot.results.length > 0;
       hooks.onSnapshot(savedSnapshot);
-      if (navigatorObj?.onLine === false) {
+      if (isOffline()) {
         modeState = "offline-cached";
         hooks.setOfflineBanner("오프라인 상태입니다. 기기 OPFS에 저장된 마지막 조회 데이터를 표시합니다.");
         hooks.setSyncStatus("오프라인 · " + hooks.formatTime(savedSnapshot.lastSuccessAt), "error");
-        startPolling();
+        stopPolling();
         return;
       }
     }
 
+    if (isOffline()) {
+      modeState = "connected";
+      hooks.setSyncStatus("오프라인 상태입니다. 네트워크 연결을 확인하세요.", "error");
+      stopPolling();
+      return;
+    }
+
+    if (isHidden()) {
+      modeState = "connected";
+      stopPolling();
+      return;
+    }
+
     modeState = "connected";
     await refresh();
-    if (startEpoch === sessionEpoch && activeConnection) {
+    if (startEpoch === sessionEpoch && activeConnection && !isOffline() && !isHidden()) {
       startPolling();
     }
   }
 
   function handleOffline() {
+    stopPolling();
     if (staticMode && activeConnection && hasCachedData) {
       modeState = "offline-cached";
       hooks.setOfflineBanner("오프라인 상태입니다. 기기 OPFS에 저장된 마지막 조회 데이터를 표시합니다.");
@@ -345,9 +393,29 @@ export function createSessionController({
   }
 
   function handleOnline() {
-    if (staticMode && activeConnection) {
+    if (!hasActiveSession()) return;
+    if (staticMode) {
       hooks.setOfflineBanner("");
+    }
+    if (isHidden()) {
+      stopPolling();
+      return;
+    }
+    void refresh();
+    startPolling();
+  }
+
+  function handleVisibilityChange() {
+    if (isHidden()) {
+      stopPolling();
+      return;
+    }
+    if (documentObj?.visibilityState && documentObj.visibilityState !== "visible") {
+      return;
+    }
+    if (hasActiveSession() && !isOffline()) {
       void refresh();
+      startPolling();
     }
   }
 
@@ -355,12 +423,14 @@ export function createSessionController({
     isStaticMode: () => staticMode,
     getModeState: () => modeState,
     getActiveConnection: () => activeConnection,
+    initLocal,
     initStatic,
     connect,
     refresh,
     logout,
     handleOffline,
     handleOnline,
+    handleVisibilityChange,
     startPolling,
     stopPolling,
   };
