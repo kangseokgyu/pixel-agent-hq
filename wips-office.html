@@ -2215,11 +2215,14 @@ items: subtaskItems,
 : null;
 return { checklist, subtasks };
 }
+function getTaskKey(task) {
+return task?.id || task?.url || task?.title || "";
+}
 function describeTask(task, referenceDateIso) {
 const gauge = computeScheduleGauge(task, referenceDateIso);
 const progressDetail = computeTaskProgress(task);
 return {
-taskKey: task.id || task.url || task.title || "",
+taskKey: getTaskKey(task),
 title: task.title,
 status: task.status,
 project: projectLabel(task),
@@ -2308,6 +2311,7 @@ return left.rank - right.rank || left.index - right.index;
 const gauge = computeScheduleGauge(task, todayIso);
 return {
 stepLabel: "STEP " + String(idx + 1).padStart(2, "0"),
+taskKey: getTaskKey(task),
 title: task.title,
 status: task.status || "미정",
 dDayLabel: gauge.dDayLabel,
@@ -2662,6 +2666,7 @@ function createKanbanCard(model, task, showExactStatus, openProgressDrawers) {
 const details = model.describeTask(task);
 const card = document.createElement("article");
 card.className = "kanban-card";
+card.dataset.taskKey = details.taskKey;
 card.dataset.taskTitle = details.title;
 const top = document.createElement("div");
 top.className = "kanban-card-top";
@@ -2956,7 +2961,9 @@ button.append(foot);
 button.addEventListener("click", () => {
 const cards = Array.from(communalTasksNode.querySelectorAll(".kanban-card"));
 cards.forEach((card) => card.classList.remove("is-billboard-highlight"));
-const match = cards.find((card) => card.dataset.taskTitle === item.title);
+const match = item.taskKey
+? cards.find((card) => card.dataset.taskKey === item.taskKey)
+: cards.find((card) => card.dataset.taskTitle === item.title);
 if (match) {
 match.classList.add("is-billboard-highlight");
 match.scrollIntoView?.({ behavior: "smooth", block: "center" });

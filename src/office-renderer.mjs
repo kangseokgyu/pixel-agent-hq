@@ -38,6 +38,7 @@ export function createKanbanCard(model, task, showExactStatus, openProgressDrawe
   const details = model.describeTask(task);
   const card = document.createElement("article");
   card.className = "kanban-card";
+  card.dataset.taskKey = details.taskKey;
   card.dataset.taskTitle = details.title;
 
   const top = document.createElement("div");
@@ -358,7 +359,9 @@ export function renderBillboard(model, filters, nodes, onSelectEmployee) {
       button.addEventListener("click", () => {
         const cards = Array.from(communalTasksNode.querySelectorAll(".kanban-card"));
         cards.forEach((card) => card.classList.remove("is-billboard-highlight"));
-        const match = cards.find((card) => card.dataset.taskTitle === item.title);
+        const match = item.taskKey
+          ? cards.find((card) => card.dataset.taskKey === item.taskKey)
+          : cards.find((card) => card.dataset.taskTitle === item.title);
         if (match) {
           match.classList.add("is-billboard-highlight");
           match.scrollIntoView?.({ behavior: "smooth", block: "center" });

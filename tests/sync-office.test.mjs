@@ -152,3 +152,19 @@ test("buildShellIndexHtml escapes '<' inside #wips-office-data for both populate
   );
   assert.equal(parsedEmptyData.results[0].title, maliciousTitle);
 });
+
+test('declares lang="ko" on both the outer shell and inner srcdoc document', () => {
+  const built = buildShellIndexHtml({ rootDir, officeHtml, emptySnapshot, empty: true });
+  const rawSrcdoc = built.match(/\bdata-srcdoc="([\s\S]*?)"/)?.[1];
+  assert.ok(rawSrcdoc);
+  const srcdoc = unescapeHtmlAttr(rawSrcdoc);
+
+  assert.equal(built.includes('<html lang="ko" data-visualize-standalone>'), true);
+  assert.equal(built.includes('<html lang="en"'), false);
+  assert.equal(srcdoc.includes('<html lang="ko" data-visualize-standalone>'), true);
+  assert.equal(srcdoc.includes('<html lang="en"'), false);
+
+  const syncedSrcdoc = unescapeHtmlAttr(indexHtml.match(/\bdata-srcdoc="([\s\S]*?)"/)?.[1]);
+  assert.equal(indexHtml.includes('<html lang="ko" data-visualize-standalone>'), true);
+  assert.equal(syncedSrcdoc.includes('<html lang="ko" data-visualize-standalone>'), true);
+});
