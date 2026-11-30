@@ -3072,6 +3072,9 @@ function isValidTask(task) {
 if (!task || typeof task !== "object" || Array.isArray(task)) return false;
 if (typeof task.title !== "string" || !task.title.trim()) return false;
 if (task.id !== undefined && typeof task.id !== "string") return false;
+if (task.lastEditedTime !== undefined && task.lastEditedTime !== null && typeof task.lastEditedTime !== "string") {
+return false;
+}
 if (task.owner !== undefined && task.owner !== null && typeof task.owner !== "string") return false;
 if (task.status !== undefined && task.status !== null && typeof task.status !== "string") return false;
 if (task.project !== undefined && task.project !== null && typeof task.project !== "string") return false;
@@ -3324,6 +3327,7 @@ const taskDate = properties["목표일"]?.date;
 return {
 id: typeof page?.id === "string" ? page.id : "",
 url: typeof page?.url === "string" ? page.url : "",
+lastEditedTime: typeof page?.last_edited_time === "string" ? page.last_edited_time : null,
 title: plainText(properties["일감"]?.title) || "제목 없음",
 parentTaskIds: (properties["상위 일감"]?.relation || [])
 .map((parent) => parent?.id)
@@ -3690,6 +3694,7 @@ now = Date.now,
 maxPages = MAX_PAGES,
 includeChecklists = true,
 checklistConcurrency = 3,
+previousSnapshot = null,
 signal,
 onRateLimit,
 } = {}) {
@@ -3742,7 +3747,30 @@ throw new NotionApiError("Notion pagination response is missing next_cursor.", {
 cursor = payload.next_cursor;
 }
 if (includeChecklists) {
-const checklistTargets = results.filter((task) => task.status !== "완료" && task.id);
+const previousTasksById = new Map();
+if (Array.isArray(previousSnapshot?.results)) {
+for (const prevTask of previousSnapshot.results) {
+const key = typeof prevTask?.id === "string" ? normalizeBlockKey(prevTask.id) : "";
+if (key) previousTasksById.set(key, prevTask);
+}
+}
+const checklistTargets = [];
+for (const task of results) {
+if (task.status === "완료" || !task.id) continue;
+const prevTask = previousTasksById.get(normalizeBlockKey(task.id));
+if (
+typeof task.lastEditedTime === "string" &&
+task.lastEditedTime.trim() !== "" &&
+prevTask &&
+prevTask.status !== "완료" &&
+prevTask.lastEditedTime === task.lastEditedTime &&
+Array.isArray(prevTask.checklist)
+) {
+task.checklist = prevTask.checklist.map((item) => ({ ...item }));
+continue;
+}
+checklistTargets.push(task);
+}
 await runWithConcurrency(checklistTargets, checklistConcurrency, async (task) => {
 try {
 const rootBlockId = validateBlockId(task.id);
@@ -3851,12 +3879,13 @@ let pollTimerId = null;
 let sessionEpoch = 0;
 let isRefreshing = false;
 let hasCachedData = !staticMode && Array.isArray(initialSnapshot?.results) && initialSnapshot.results.length > 0;
+let lastSnapshot = null;
 function resolveFetch() {
 if (typeof fetchImpl === "function") return fetchImpl;
 if (typeof fetch === "function") return fetch;
 return globalThis.fetch;
 }
-async function queryStaticNotion(connection, signal) {
+async function queryStaticNotion(connection, signal, previousSnapshot = null) {
 const valid = validateStaticConnection(connection);
 if (!valid.ok) throw new Error(valid.error);
 try {
@@ -3864,6 +3893,7 @@ const snap = await fetchNotionSnapshot({
 token: valid.value.token,
 dataSourceId: valid.value.dataSourceId,
 strictUuid: true,
+previousSnapshot,
 signal,
 fetchImpl: resolveFetch(),
 });
@@ -3893,10 +3923,11 @@ try {
 if (staticMode) {
 activeFetchController?.abort();
 activeFetchController = new AbortController();
-const freshSnapshot = await queryStaticNotion(activeConnection, activeFetchController.signal);
+const freshSnapshot = await queryStaticNotion(activeConnection, activeFetchController.signal, lastSnapshot);
 if (requestEpoch !== sessionEpoch) return;
 if (store.isSupported()) await store.saveSnapshot(freshSnapshot).catch(() => {});
 if (requestEpoch !== sessionEpoch) return;
+lastSnapshot = freshSnapshot;
 hasCachedData = freshSnapshot.results.length > 0;
 modeState = "connected";
 hooks.onSnapshot(freshSnapshot);
@@ -3917,6 +3948,7 @@ throw error;
 if (!responseData || !Array.isArray(responseData.results) || typeof responseData.snapshotDate !== "string") {
 throw new Error("서버가 유효한 Notion 스냅샷을 반환하지 않았습니다.");
 }
+lastSnapshot = responseData;
 hasCachedData = responseData.results.length > 0;
 hooks.onSnapshot(responseData);
 hooks.setSyncStatus(hooks.formatTime(responseData.lastSuccessAt) + " 갱신", "success");
@@ -3951,7 +3983,12 @@ hooks.setSyncStatus("연결 확인 중…", "loading");
 try {
 activeFetchController?.abort();
 activeFetchController = new AbortController();
-const freshSnapshot = await queryStaticNotion(validation.value, activeFetchController.signal);
+const reusableSnapshot = activeConnection &&
+activeConnection.dataSourceId === validation.value.dataSourceId &&
+activeConnection.token === validation.value.token
+? lastSnapshot
+: null;
+const freshSnapshot = await queryStaticNotion(validation.value, activeFetchController.signal, reusableSnapshot);
 if (submitEpoch !== sessionEpoch) return { ok: false, aborted: true };
 if (store.isSupported()) {
 await store.saveConnection(validation.value);
@@ -3959,6 +3996,7 @@ await store.saveSnapshot(freshSnapshot);
 }
 if (submitEpoch !== sessionEpoch) return { ok: false, aborted: true };
 activeConnection = validation.value;
+lastSnapshot = freshSnapshot;
 hasCachedData = freshSnapshot.results.length > 0;
 modeState = "connected";
 hooks.onConnected(validation.value, freshSnapshot);
@@ -3989,6 +4027,7 @@ activeFetchController?.abort();
 activeFetchController = null;
 stopPolling();
 activeConnection = null;
+lastSnapshot = null;
 hasCachedData = false;
 modeState = "unconnected";
 hooks.onBeforeLogoutClear();
@@ -4018,6 +4057,7 @@ hooks.setSyncStatus("로그아웃됨", "idle");
 }
 async function initStatic() {
 const startEpoch = sessionEpoch;
+lastSnapshot = null;
 hooks.onResetEmpty(createEmptySnapshot());
 hooks.setStaticUnconnectedControls();
 if (!store.isSupported()) {
@@ -4050,6 +4090,7 @@ return;
 activeConnection = savedConnection;
 hooks.onRestoredConnection(savedConnection);
 if (savedSnapshot && !isEmptySnapshot(savedSnapshot)) {
+lastSnapshot = savedSnapshot;
 hasCachedData = savedSnapshot.results.length > 0;
 hooks.onSnapshot(savedSnapshot);
 if (navigatorObj?.onLine === false) {
