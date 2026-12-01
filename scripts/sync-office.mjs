@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { DEFAULT_OFFICE_ENTRY, buildOfficeHtml, serializeJsonForHtmlScript } from "./bundle-office.mjs";
+import {
+  DEFAULT_OFFICE_ENTRY,
+  buildOfficeHtml,
+  scanJsSource,
+  serializeJsonForHtmlScript,
+} from "./bundle-office.mjs";
 
 export const OUTER_CSP =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://api.notion.com; worker-src 'self'; manifest-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -23,29 +28,61 @@ export const BANNED_CDN_HOSTS = Object.freeze([
 
 const PROJECT_DIR = fileURLToPath(new URL("..", import.meta.url));
 const DATA_SCRIPT_PATTERN = /(<script type="application\/json" id="wips-office-data">)[\s\S]*?(<\/script>)/;
-const CSP_META_PATTERN = /<meta http-equiv="Content-Security-Policy" content="[^"]*">/;
-const SRCDOC_ATTR_PATTERN = /\bdata-srcdoc="([\s\S]*?)"/;
-const OFFICE_ROOT_TO_BODY_PATTERN = /<div id="wips-office-root">[\s\S]*?<\/body>/;
 
-function extractFunctionIife(source, fnName) {
+export function extractFunctionIife(source, fnName) {
   const marker = `export function ${fnName}()`;
-  const start = source.indexOf(marker);
-  if (start === -1) {
+  let markerFound = false;
+  let markerEnd = -1;
+  let openBrace = -1;
+  let closeBrace = -1;
+
+  scanJsSource(source, {
+    onChunk(text, mode, info) {
+      if (
+        !markerFound &&
+        mode === "code" &&
+        info.braceDepth === 0 &&
+        info.templateDepth === 0 &&
+        text === "export" &&
+        source.startsWith(marker, info.start)
+      ) {
+        markerFound = true;
+        markerEnd = info.start + marker.length;
+        return;
+      }
+      if (
+        markerFound &&
+        openBrace === -1 &&
+        info.start >= markerEnd &&
+        mode === "code" &&
+        !/^\s+$/.test(text) &&
+        text !== "{"
+      ) {
+        return false;
+      }
+    },
+    onBrace(info) {
+      if (!markerFound || info.index < markerEnd) return;
+      if (openBrace === -1) {
+        if (info.ch === "{" && info.prevDepth === 0 && info.templateDepth === 0) {
+          openBrace = info.index;
+        }
+        return;
+      }
+      if (info.ch === "}" && info.braceDepth === 0 && info.templateDepth === 0) {
+        closeBrace = info.index;
+        return false;
+      }
+    },
+  });
+
+  if (!markerFound) {
     throw new Error(`Could not find ${fnName} in src/shell/host-bridge.js.`);
   }
-  const openBrace = source.indexOf("{", start + marker.length);
-  let depth = 0;
-  for (let i = openBrace; i < source.length; i += 1) {
-    if (source[i] === "{") depth += 1;
-    else if (source[i] === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        const body = source.slice(openBrace + 1, i);
-        return `(() => {${body}})();`;
-      }
-    }
+  if (openBrace === -1 || closeBrace === -1) {
+    throw new Error(`Unterminated ${fnName} block in src/shell/host-bridge.js.`);
   }
-  throw new Error(`Unterminated ${fnName} block in src/shell/host-bridge.js.`);
+  return `(() => {${source.slice(openBrace + 1, closeBrace)}})();`;
 }
 
 export function escapeHtmlAttr(value) {
@@ -76,47 +113,6 @@ export function injectEmptySnapshot(officeHtml, emptySnapshot) {
     DATA_SCRIPT_PATTERN,
     (_match, openTag, closeTag) => `${openTag}\n${serialized}\n${closeTag}`,
   );
-}
-
-export function buildSyncedIndexHtml({ indexHtml, officeHtml, emptySnapshot, empty = false }) {
-  const rawSrcdocMatch = indexHtml.match(SRCDOC_ATTR_PATTERN);
-  if (!rawSrcdocMatch) {
-    throw new Error("Could not find data-srcdoc attribute in index.html.");
-  }
-
-  let srcdoc = unescapeHtmlAttr(rawSrcdocMatch[1]);
-  if (!CSP_META_PATTERN.test(srcdoc)) {
-    throw new Error("Could not find Content-Security-Policy meta tag inside data-srcdoc.");
-  }
-  srcdoc = srcdoc.replace(
-    CSP_META_PATTERN,
-    () => `<meta http-equiv="Content-Security-Policy" content="${SRCDOC_CSP}">`,
-  );
-
-  if (!OFFICE_ROOT_TO_BODY_PATTERN.test(srcdoc)) {
-    throw new Error("Could not find <div id=\"wips-office-root\">...</body> block inside data-srcdoc.");
-  }
-
-  const fragment = empty ? injectEmptySnapshot(officeHtml, emptySnapshot) : officeHtml;
-  srcdoc = srcdoc.replace(
-    OFFICE_ROOT_TO_BODY_PATTERN,
-    () => `${fragment.trimEnd()}\n\n</body>`,
-  );
-
-  if (!CSP_META_PATTERN.test(indexHtml)) {
-    throw new Error("Could not find Content-Security-Policy meta tag in outer index.html.");
-  }
-
-  const escapedSrcdoc = escapeHtmlAttr(srcdoc);
-  return indexHtml
-    .replace(
-      CSP_META_PATTERN,
-      () => `<meta http-equiv="Content-Security-Policy" content="${OUTER_CSP}">`,
-    )
-    .replace(
-      SRCDOC_ATTR_PATTERN,
-      () => `data-srcdoc="${escapedSrcdoc}"`,
-    );
 }
 
 export function buildShellIndexHtml({
@@ -188,8 +184,7 @@ export function syncOfficeHtml({
   const emptyPath = resolve(rootDir, "fixtures/empty-snapshot.json");
   const targetPath = outPath ? resolve(rootDir, outPath) : indexPath;
 
-  const indexHtml = readFileSync(indexPath, "utf8");
-  const rawOfficeHtml = readFileSync(officePath, "utf8");
+  const rawOfficeHtml = existsSync(officePath) ? readFileSync(officePath, "utf8") : "";
   const snapshot = readSnapshotForSync(rootDir, rawOfficeHtml);
   const expectedOfficeHtml = buildOfficeHtml({ rootDir, snapshot, entryRelPath });
   const emptySnapshot = JSON.parse(readFileSync(emptyPath, "utf8"));
@@ -203,8 +198,18 @@ export function syncOfficeHtml({
 
   if (check) {
     const drifted = [];
-    if (rawOfficeHtml !== expectedOfficeHtml) drifted.push("wips-office.html");
-    if (indexHtml !== built) drifted.push("index.html");
+    if (!outPath && rawOfficeHtml !== expectedOfficeHtml) {
+      drifted.push("wips-office.html");
+    }
+    const relTarget = relative(rootDir, targetPath).replaceAll("\\", "/");
+    const targetLabel = !outPath
+      ? "index.html"
+      : relTarget && !relTarget.startsWith("../") && relTarget !== ".."
+        ? relTarget
+        : targetPath;
+    if (!existsSync(targetPath) || readFileSync(targetPath, "utf8") !== built) {
+      drifted.push(targetLabel);
+    }
     return {
       ok: drifted.length === 0,
       drifted,
@@ -249,6 +254,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!result.ok) {
       process.stderr.write(`SYNC-CHECK DRIFT: ${result.drifted.join(", ")}\n`);
       process.exitCode = 1;
+    } else if (options.outPath) {
+      process.stdout.write(`sync-office: OK (${result.outPath} is up to date)\n`);
     } else {
       process.stdout.write("sync-office: OK (wips-office.html and index.html are up to date)\n");
     }

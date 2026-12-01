@@ -8,7 +8,7 @@ import vm from "node:vm";
 import {
   buildOfficeHtml,
   bundleModules,
-  injectBundledOfficeScript,
+  compactLines,
   serializeJsonForHtmlScript,
 } from "../scripts/bundle-office.mjs";
 import { syncOfficeHtml } from "../scripts/sync-office.mjs";
@@ -40,10 +40,13 @@ test("bundleModules emits deterministic scoped closures without top-level collis
   }
 });
 
-test("injectBundledOfficeScript replaces office-model script and syncOfficeHtml check catches drift", () => {
-  const sampleHtml = '<div id="wips-office-root"></div>\n<script id="office-model">old</script>';
-  const updated = injectBundledOfficeScript(sampleHtml, "(() => {})();");
-  assert.equal(updated, '<div id="wips-office-root"></div>\n<script id="office-model">\n(() => {})();\n</script>');
+test("buildOfficeHtml embeds bundled script, styles, and syncOfficeHtml check passes", () => {
+  const html = buildOfficeHtml({
+    rootDir: ROOT,
+    snapshot: { snapshotDate: "2026-11-30", sourceUrl: "", results: [] },
+  });
+  assert.match(html, /<script type="application\/json" id="wips-office-data">[\s\S]*?<\/script>/);
+  assert.match(html, /<script id="office-model">\s*\(\(\) => \{[\s\S]*?\}\)\(\);\s*<\/script>/);
 
   const checkResult = syncOfficeHtml({ rootDir: ROOT, check: true });
   assert.equal(checkResult.ok, true, `Expected sync check clean, got drifted: ${checkResult.drifted.join(", ")}`);
@@ -66,4 +69,75 @@ test("buildOfficeHtml escapes '<' in embedded #wips-office-data JSON to prevent 
   assert.ok(dataMatch);
   const parsed = JSON.parse(dataMatch[1]);
   assert.equal(parsed.results[0].title, maliciousTitle);
+});
+
+test("compactLines and bundleModules preserve strings, regexes, and multi-line templates despite unbalanced comment/literal tokens", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "wips-bundle-lexer-"));
+  try {
+    mkdirSync(join(tempRoot, "sub"), { recursive: true });
+    writeFileSync(
+      join(tempRoot, "sub/tricky.mjs"),
+      [
+        '// comment with unbalanced { and odd ` backtick',
+        '/* multi-line block comment',
+        '   containing } and ` and // */',
+        'export function getValues() {',
+        '  const api = "https://api.notion.com/v1"; // trailing comment with `',
+        '  const quoteWithBacktick = "hello ` world \\" // /*";',
+        "  const backslashEnd = 'dir\\\\';",
+        '  const regexTest = /\\/}$/.test("a/}") && /[}`]/.test("`");',
+        '  const spaceSafe = (() => { return/*inline*/40 + 2; })();',
+        '  const asiSafe = (() => {',
+        '    return /*',
+        '      newline inside block comment preserves ASI',
+        '    */ 99;',
+        '  })();',
+        '  const nestedTemplate = `  leading',
+        '',
+        '    mid ${',
+        '      // comment inside interpolation with ` and }',
+        '      (() => {',
+        '        const obj = { label: `inner \\${ok} ${api.replace(/\\/$/, "")}` };',
+        '        return obj.label;',
+        '      })()',
+        '    }  ',
+        '  tail\\\\`;',
+        '  return { api, quoteWithBacktick, backslashEnd, regexTest, spaceSafe, asiSafe, nestedTemplate };',
+        '}',
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(tempRoot, "entry.mjs"),
+      'import { getValues } from "./sub/tricky.mjs";\nglobalThis.out = getValues();\n',
+    );
+
+    const bundled = bundleModules("entry.mjs", { rootDir: tempRoot });
+    assert.equal(bundled.includes("unbalanced {"), false);
+    assert.equal(bundled.includes("multi-line block comment"), false);
+    assert.equal(bundled.includes("comment inside interpolation"), false);
+
+    const sandbox = {};
+    vm.runInNewContext(bundled, sandbox);
+    assert.equal(sandbox.out.api, "https://api.notion.com/v1");
+    assert.equal(sandbox.out.quoteWithBacktick, 'hello ` world " // /*');
+    assert.equal(sandbox.out.backslashEnd, "dir\\");
+    assert.equal(sandbox.out.regexTest, true);
+    assert.equal(sandbox.out.spaceSafe, 42);
+    assert.equal(sandbox.out.asiSafe, undefined);
+    assert.equal(
+      sandbox.out.nestedTemplate,
+      "  leading\n\n    mid inner ${ok} https://api.notion.com/v1  \n  tail\\",
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+
+  const compacted = compactLines([
+    "  const a = 1; // drop me",
+    "  const b = `line1",
+    "",
+    "  line3`;  ",
+    "  return/*gap*/a;",
+  ].join("\n"));
+  assert.equal(compacted, "const a = 1;\nconst b = `line1\n\n  line3`;\nreturn a;");
 });

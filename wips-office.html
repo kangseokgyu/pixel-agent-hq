@@ -1256,11 +1256,6 @@
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
   font-variant-numeric: tabular-nums;
 }
-#wips-office-root .kanban-cards {
-  display: grid;
-  gap: calc(var(--font-size-base) * 0.45);
-  min-width: 0;
-}
 #wips-office-root .kanban-card {
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.85);
@@ -1961,7 +1956,7 @@ return order;
 getDraggingOwner() {
 return draggingOwner;
 },
-syncEmployees(employees) {
+syncEmployees() {
 order = normalizeSeating(order);
 return order;
 },
@@ -3009,7 +3004,7 @@ const view = model.viewForEmployee(selectedEmployee, filters);
 nodes.summaryNode.textContent = "현재 표시 " + summary.total + " / " + summary.snapshotTotal + "개 · 미배정 " + summary.unassigned + "개";
 renderStatusCounts(model, nodes.countsNode, summary);
 renderBillboard(model, filters, nodes, onSelectEmployee);
-const seatingOrder = seatingStore.syncEmployees(model.employees);
+const seatingOrder = seatingStore.syncEmployees();
 const wsCtx = {
 filters,
 model,

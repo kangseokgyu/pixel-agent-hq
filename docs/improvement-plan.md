@@ -63,7 +63,7 @@ flowchart TD
 | **IMP-2** | `완료` 상태 필터 보드 정합성, 전광판 고유 키 매칭, `lang="ko"` 보완 | 중간 | 완료 (완료 필터 PR #6 + 전광판 고유 키·lang=ko) | `src/office-model.mjs`, `src/office-renderer.mjs`, `src/shell/index.template.html`, `scripts/sync-office.mjs` | 없음 (Wave 1) |
 | **IMP-3** | `last_edited_time` 기반 Notion 체크리스트 증분 캐시 도입 | 중간 | 완료 | `lib/notion-client.mjs`, `lib/snapshot-schema.mjs`, `contracts/snapshot-contract.md`, `server.mjs`, `src/session-controller.mjs` | 없음 (Wave 1) |
 | **IMP-4** | 폴링 타이머 일원화 및 `visibilitychange`·오프라인 폴링 제어 | 중간 | 완료 | `src/session-controller.mjs`, `src/office-app.mjs`, `tests/session-controller.test.mjs` | IMP-3 (Wave 2) |
-| **IMP-5** | 커스텀 번들러·브릿지 구문 스캐너 보강 및 `REF-5` 잔여 데드 코드 정리 | 낮음~중간 | 대기 | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/office/office.css`, `src/shell/codex-host.css`, `src/seating-store.mjs` | IMP-1, IMP-2 (Wave 2) |
+| **IMP-5** | 커스텀 번들러·브릿지 구문 스캐너 보강 및 `REF-5` 잔여 데드 코드 정리 | 낮음~중간 | 완료 | `scripts/bundle-office.mjs`, `scripts/sync-office.mjs`, `src/office/office.css`, `src/shell/codex-host.css`, `src/seating-store.mjs` | IMP-1, IMP-2 (Wave 2) |
 | **IMP-6** | `server.mjs` 정적 CSP 헤더, CI `pull_request` 게이트, `.gitignore` 정비 | 낮음~중간 | 대기 | `server.mjs`, `.github/workflows/deploy-pages.yml`, `.gitignore`, `server.test.mjs`, `tests/deploy-workflow.test.mjs` | IMP-4, IMP-5 (Wave 3) |
 
 ---
@@ -181,12 +181,12 @@ flowchart TD
   2. `scripts/sync-office.mjs` (`syncOfficeHtml`, L186-L215)에서 `--out`과 `--check` 옵션을 함께 전달할 때 `targetPath` 대신 루트 `index.html`을 읽어 비교한다.
   3. `REF-5` 이후 프로덕션에서 미사용인 `buildSyncedIndexHtml`(`sync-office.mjs` L81-L120), `injectBundledOfficeScript`(`bundle-office.mjs` L132-L140), 미사용 CSS 선택자(`.kanban-cards`, `.viz-controls > .form-label`), `seatingStore.syncEmployees`의 미사용 `employees` 매개변수(`seating-store.mjs` L44)가 잔존한다.
 - **구체적 변경 사항**:
-  - [ ] 문자열(`'`, `"`, `` ` ``, 백슬래시 이스케이프 및 `${...}` 보간 중괄호)과 주석(`//`, `/* ... */`) 상태를 추적하는 경량 JS 스캐너를 추가해 `extractFunctionIife`의 중괄호 매칭과 `compactLines`의 주석/빈 줄 제거에 적용한다.
-  - [ ] `syncOfficeHtml`의 `check` 모드에서 `outPath`가 주어진 경우 `targetPath` 존재 여부 및 내용을 비교하도록 수정한다.
-  - [ ] `tests/sync-office.test.mjs`와 `tests/bundle-office.test.mjs`의 호출을 현행 `buildShellIndexHtml` / `buildOfficeHtml` 기준으로 전환한 뒤, `buildSyncedIndexHtml`, `injectBundledOfficeScript`, 미사용 CSS 선택자(`.kanban-cards`, `.viz-controls > .form-label`), `syncEmployees` 미사용 매개변수를 정리한다.
+  - [x] 문자열(`'`, `"`, `` ` ``, 백슬래시 이스케이프 및 `${...}` 보간 중괄호)과 주석(`//`, `/* ... */`) 상태를 추적하는 경량 JS 스캐너를 추가해 `extractFunctionIife`의 중괄호 매칭과 `compactLines`의 주석/빈 줄 제거에 적용한다.
+  - [x] `syncOfficeHtml`의 `check` 모드에서 `outPath`가 주어진 경우 `targetPath` 존재 여부 및 내용을 비교하도록 수정한다.
+  - [x] `tests/sync-office.test.mjs`와 `tests/bundle-office.test.mjs`의 호출을 현행 `buildShellIndexHtml` / `buildOfficeHtml` 기준으로 전환한 뒤, `buildSyncedIndexHtml`, `injectBundledOfficeScript`, 미사용 CSS 선택자(`.kanban-cards`, `.viz-controls > .form-label`), `syncEmployees` 미사용 매개변수를 정리한다.
 - **검증**:
-  - [ ] 주석과 문자열/템플릿 리터럴 내부에 비대칭 `{`, `}`, `` ` ``가 포함된 입력에 대한 번들러·추출기 단위 테스트 추가.
-  - [ ] `--out <path> --check` 동작 단위 테스트 및 전체 `node --test`, `build-pages.mjs`, `verify-dist.mjs` 통과 확인.
+  - [x] 주석과 문자열/템플릿 리터럴 내부에 비대칭 `{`, `}`, `` ` ``가 포함된 입력에 대한 번들러·추출기 단위 테스트 추가.
+  - [x] `--out <path> --check` 동작 단위 테스트 및 전체 `node --test`, `build-pages.mjs`, `verify-dist.mjs` 통과 확인.
 - **완료 조건**: 모든 빌드·동기화·테스트 게이트 통과 및 `dist/index.html` 크기/보안 불변식 유지.
 
 ---

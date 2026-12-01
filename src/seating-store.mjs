@@ -41,7 +41,7 @@ export function createSeatingStore({
     getDraggingOwner() {
       return draggingOwner;
     },
-    syncEmployees(employees) {
+    syncEmployees() {
       order = normalizeSeating(order);
       return order;
     },

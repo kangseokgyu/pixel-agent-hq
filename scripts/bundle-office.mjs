@@ -10,7 +10,427 @@ const IMPORT_PATTERN =
 const EXPORT_DECL_PATTERN =
   /^export\s+(?:(async\s+function|function|const|let|var|class)\s+([A-Za-z_$][A-Za-z0-9_$]*))/gm;
 const EXPORT_LIST_PATTERN = /^export\s*\{([^}]*)\}\s*;?\r?\n?/gm;
-const OFFICE_SCRIPT_PATTERN = /(<script id="office-model">)[\s\S]*?(<\/script>)/;
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "delete",
+  "void",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+function isIdentStart(ch) {
+  return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_" || ch === "$";
+}
+
+function isIdentPart(ch) {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+function isDigit(ch) {
+  return ch >= "0" && ch <= "9";
+}
+
+function isRawLiteralMode(mode) {
+  return mode === "single" || mode === "double" || mode === "template";
+}
+
+/**
+ * Lightweight lexical JS scanner tracking strings, template literals (${...}),
+ * line/block comments, regex literals, and balanced braces.
+ */
+export function scanJsSource(source, callbacks = {}, startIndex = 0) {
+  const { onChunk, onNewline, onBlockCommentEnd, onBrace } = callbacks;
+  let mode = "code";
+  let braceDepth = 0;
+  const templateStack = [];
+  let canStartRegex = true;
+  let prevWasDot = false;
+  let inRegexClass = false;
+  let i = startIndex;
+  const len = source.length;
+
+  function emit(start, end, chunkMode) {
+    if (end <= start) return true;
+    return onChunk?.(source.slice(start, end), chunkMode, {
+      start,
+      end,
+      braceDepth,
+      templateDepth: templateStack.length,
+    }) !== false;
+  }
+
+  while (i < len) {
+    const ch = source[i];
+
+    if (mode === "line_comment") {
+      if (ch === "\n") {
+        mode = "code";
+        if (onNewline?.(mode) === false) break;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      while (i < len && source[i] !== "\n") i += 1;
+      if (!emit(start, i, "line_comment")) break;
+      continue;
+    }
+
+    if (mode === "block_comment") {
+      if (ch === "\n") {
+        if (onNewline?.(mode) === false) break;
+        i += 1;
+        continue;
+      }
+      if (ch === "*" && source[i + 1] === "/") {
+        const start = i;
+        i += 2;
+        if (!emit(start, i, "block_comment")) break;
+        mode = "code";
+        if (onBlockCommentEnd?.() === false) break;
+        continue;
+      }
+      const start = i;
+      while (
+        i < len &&
+        source[i] !== "\n" &&
+        !(source[i] === "*" && source[i + 1] === "/")
+      ) {
+        i += 1;
+      }
+      if (!emit(start, i, "block_comment")) break;
+      continue;
+    }
+
+    if (mode === "single" || mode === "double") {
+      const quote = mode === "single" ? "'" : '"';
+      if (ch === "\n") {
+        if (onNewline?.(mode) === false) break;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      let closed = false;
+      while (i < len && source[i] !== "\n") {
+        if (source[i] === "\\") {
+          if (i + 1 < len && source[i + 1] !== "\n" && source[i + 1] !== "\r") {
+            i += 2;
+          } else {
+            i += 1;
+          }
+        } else if (source[i] === quote) {
+          i += 1;
+          closed = true;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      const literalMode = mode;
+      if (closed) {
+        mode = "code";
+        canStartRegex = false;
+        prevWasDot = false;
+      }
+      if (!emit(start, i, literalMode)) break;
+      continue;
+    }
+
+    if (mode === "template") {
+      if (ch === "\n") {
+        if (onNewline?.(mode) === false) break;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      let nextAction = "none";
+      while (i < len && source[i] !== "\n") {
+        if (source[i] === "\\") {
+          if (i + 1 < len && source[i + 1] !== "\n" && source[i + 1] !== "\r") {
+            i += 2;
+          } else {
+            i += 1;
+          }
+        } else if (source[i] === "`") {
+          i += 1;
+          nextAction = "close";
+          break;
+        } else if (source[i] === "$" && source[i + 1] === "{") {
+          i += 2;
+          nextAction = "expr";
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      if (!emit(start, i, "template")) break;
+      if (nextAction === "close") {
+        mode = "code";
+        canStartRegex = false;
+        prevWasDot = false;
+      } else if (nextAction === "expr") {
+        const prevDepth = braceDepth;
+        templateStack.push(prevDepth);
+        braceDepth += 1;
+        mode = "code";
+        canStartRegex = true;
+        prevWasDot = false;
+        if (
+          onBrace?.({
+            ch: "{",
+            index: i - 1,
+            braceDepth,
+            prevDepth,
+            templateDepth: templateStack.length,
+            fromTemplate: true,
+          }) === false
+        ) {
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (mode === "regex") {
+      if (ch === "\n") {
+        if (onNewline?.(mode) === false) break;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      let closed = false;
+      while (i < len && source[i] !== "\n") {
+        if (source[i] === "\\") {
+          if (i + 1 < len && source[i + 1] !== "\n" && source[i + 1] !== "\r") {
+            i += 2;
+          } else {
+            i += 1;
+          }
+        } else if (source[i] === "[") {
+          inRegexClass = true;
+          i += 1;
+        } else if (source[i] === "]" && inRegexClass) {
+          inRegexClass = false;
+          i += 1;
+        } else if (source[i] === "/" && !inRegexClass) {
+          i += 1;
+          while (
+            i < len &&
+            ((source[i] >= "a" && source[i] <= "z") || (source[i] >= "A" && source[i] <= "Z"))
+          ) {
+            i += 1;
+          }
+          closed = true;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      if (closed) {
+        mode = "code";
+        canStartRegex = false;
+        prevWasDot = false;
+      }
+      if (!emit(start, i, "regex")) break;
+      continue;
+    }
+
+    // mode === "code"
+    if (ch === "\n") {
+      if (onNewline?.(mode) === false) break;
+      i += 1;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      const start = i;
+      while (i < len && source[i] !== "\n" && /\s/.test(source[i])) i += 1;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    if (ch === "/") {
+      if (source[i + 1] === "/") {
+        const start = i;
+        i += 2;
+        mode = "line_comment";
+        if (!emit(start, i, "line_comment")) break;
+        continue;
+      }
+      if (source[i + 1] === "*") {
+        const start = i;
+        i += 2;
+        mode = "block_comment";
+        if (!emit(start, i, "block_comment")) break;
+        continue;
+      }
+      if (canStartRegex) {
+        const start = i;
+        i += 1;
+        mode = "regex";
+        inRegexClass = false;
+        if (!emit(start, i, "regex")) break;
+        continue;
+      }
+      const start = i;
+      i += source[i + 1] === "=" ? 2 : 1;
+      canStartRegex = true;
+      prevWasDot = false;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const start = i;
+      i += 1;
+      mode = ch === "'" ? "single" : "double";
+      if (!emit(start, i, mode)) break;
+      continue;
+    }
+
+    if (ch === "`") {
+      const start = i;
+      i += 1;
+      mode = "template";
+      if (!emit(start, i, "template")) break;
+      continue;
+    }
+
+    if (isIdentStart(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && isIdentPart(source[i])) i += 1;
+      const word = source.slice(start, i);
+      if (!emit(start, i, "code")) break;
+      canStartRegex = !prevWasDot && REGEX_PREFIX_KEYWORDS.has(word);
+      prevWasDot = false;
+      continue;
+    }
+
+    if (isDigit(ch)) {
+      const start = i;
+      i += 1;
+      while (i < len && isIdentPart(source[i])) i += 1;
+      if (!emit(start, i, "code")) break;
+      canStartRegex = false;
+      prevWasDot = false;
+      continue;
+    }
+
+    if (ch === "{") {
+      const start = i;
+      const prevDepth = braceDepth;
+      braceDepth += 1;
+      canStartRegex = true;
+      prevWasDot = false;
+      i += 1;
+      if (!emit(start, i, "code")) break;
+      if (
+        onBrace?.({
+          ch: "{",
+          index: start,
+          braceDepth,
+          prevDepth,
+          templateDepth: templateStack.length,
+          fromTemplate: false,
+        }) === false
+      ) {
+        break;
+      }
+      continue;
+    }
+
+    if (ch === "}") {
+      const start = i;
+      const prevDepth = braceDepth;
+      if (braceDepth > 0) braceDepth -= 1;
+      const returnedToTemplate =
+        templateStack.length > 0 && braceDepth === templateStack[templateStack.length - 1];
+      if (returnedToTemplate) {
+        templateStack.pop();
+        mode = "template";
+        canStartRegex = false;
+        prevWasDot = false;
+      } else {
+        canStartRegex = true;
+        prevWasDot = false;
+      }
+      i += 1;
+      if (!emit(start, i, returnedToTemplate ? "template" : "code")) break;
+      if (
+        onBrace?.({
+          ch: "}",
+          index: start,
+          braceDepth,
+          prevDepth,
+          templateDepth: templateStack.length,
+          returnedToTemplate,
+        }) === false
+      ) {
+        break;
+      }
+      continue;
+    }
+
+    if ((ch === "+" && source[i + 1] === "+") || (ch === "-" && source[i + 1] === "-")) {
+      const start = i;
+      i += 2;
+      canStartRegex = false;
+      prevWasDot = false;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    if (ch === "." && source[i + 1] === "." && source[i + 2] === ".") {
+      const start = i;
+      i += 3;
+      canStartRegex = true;
+      prevWasDot = false;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    if (ch === ".") {
+      const start = i;
+      i += 1;
+      canStartRegex = false;
+      prevWasDot = true;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    if (ch === ")" || ch === "]") {
+      const start = i;
+      i += 1;
+      canStartRegex = false;
+      prevWasDot = false;
+      if (!emit(start, i, "code")) break;
+      continue;
+    }
+
+    const start = i;
+    i += 1;
+    canStartRegex = true;
+    prevWasDot = false;
+    if (!emit(start, i, "code")) break;
+  }
+
+  return {
+    mode,
+    braceDepth,
+    templateDepth: templateStack.length,
+    stoppedAt: i,
+  };
+}
 
 function parseNamedBindings(rawList) {
   return rawList
@@ -83,22 +503,39 @@ function rewriteExports(source) {
   return { rewritten, exported };
 }
 
-function compactLines(text) {
-  let inTemplate = false;
+export function compactLines(text) {
+  const normalized = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const out = [];
-  for (const rawLine of text.split(/\r?\n/)) {
-    if (inTemplate) {
-      out.push(rawLine);
-      const backticks = (rawLine.match(/(?<!\\)`/g) || []).length;
-      if (backticks % 2 === 1) inTemplate = false;
-      continue;
+  let currentLine = "";
+  let lineStartedInLiteral = false;
+
+  function flushLine(endedInLiteral) {
+    let line = currentLine;
+    if (!lineStartedInLiteral) line = line.trimStart();
+    if (!endedInLiteral) line = line.trimEnd();
+    if (line.length > 0 || (lineStartedInLiteral && endedInLiteral)) {
+      out.push(line);
     }
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("//")) continue;
-    out.push(trimmed);
-    const backticks = (trimmed.match(/(?<!\\)`/g) || []).length;
-    if (backticks % 2 === 1) inTemplate = true;
+    currentLine = "";
+    lineStartedInLiteral = endedInLiteral;
   }
+
+  const finalState = scanJsSource(normalized, {
+    onChunk(chunk, mode) {
+      if (mode === "line_comment" || mode === "block_comment") return;
+      currentLine += chunk;
+    },
+    onBlockCommentEnd() {
+      if (currentLine.length > 0 && !/\s$/.test(currentLine)) {
+        currentLine += " ";
+      }
+    },
+    onNewline(modeAfterNewline) {
+      flushLine(isRawLiteralMode(modeAfterNewline));
+    },
+  });
+
+  flushLine(isRawLiteralMode(finalState.mode));
   return out.join("\n");
 }
 
@@ -127,16 +564,6 @@ export function bundleModules(entryRelPath = DEFAULT_OFFICE_ENTRY, { rootDir = P
   chunks.push(compactLines(entryBody));
   chunks.push("})();");
   return chunks.join("\n");
-}
-
-export function injectBundledOfficeScript(officeHtml, bundledJs) {
-  if (!OFFICE_SCRIPT_PATTERN.test(officeHtml)) {
-    throw new Error('Could not find <script id="office-model"> in wips-office.html.');
-  }
-  return officeHtml.replace(
-    OFFICE_SCRIPT_PATTERN,
-    (_match, openTag, closeTag) => `${openTag}\n${bundledJs}\n${closeTag}`,
-  );
 }
 
 export function serializeJsonForHtmlScript(value) {
